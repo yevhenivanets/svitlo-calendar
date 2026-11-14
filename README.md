@@ -61,6 +61,15 @@
 
 Далі нічого запускати не треба: таймер працює в Google, навіть коли Mac вимкнений.
 
+## Наш календар
+
+Календар "Світло 2.2", який веде цей скрипт (акаунт `evgeniyivanets@gmail.com`, публічний):
+
+- ID: `49b0365ffc543db2bfe99af845a9c372864ef6f3b229256e6325c36df459de84@group.calendar.google.com`
+- додати собі: https://calendar.google.com/calendar/u/0?cid=NDliMDM2NWZmYzU0M2RiMmJmZTk5YWY4NDVhOWMzNzI4NjRlZjZmM2IyMjkyNTZlNjMyNWMzNmRmNDU5ZGU4NEBncm91cC5jYWxlbmRhci5nb29nbGUuY29t
+- iCal (без логіну): https://calendar.google.com/calendar/ical/49b0365ffc543db2bfe99af845a9c372864ef6f3b229256e6325c36df459de84%40group.calendar.google.com/public/basic.ics
+- що в ньому зараз: `TZ=Europe/Kyiv node tools/calendar.js [з дати]` - події з номером поста-джерела (iCal Google оновлює із затримкою, найсвіжіше - `status` у редакторі).
+
 ## Поділитися з родиною
 
 Календар публічний (`PUBLIC = true`), тож є два способи. Посилання друкують `setup` і `share`:
@@ -133,6 +142,7 @@
 ```bash
 TZ=Europe/Kyiv node --test tests/core.test.js   # тести розбору і синхронізації на реальних постах #1715-#1739
 TZ=Europe/Kyiv node tools/dry-run.js            # живий канал (Gemini - лише якщо regex не визначив дату), без календаря: які події поставив би
+TZ=Europe/Kyiv node tools/calendar.js           # що реально стоїть у публічному календарі (iCal), з вчора
 ```
 
 - [src/core.gs](src/core.gs) - чиста логіка: розбір HTML, рядка черги, склейка інтервалів, diff (тестується в node).

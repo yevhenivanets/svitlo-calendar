@@ -1,4 +1,4 @@
-// Тести чистої логіки (src/core.gs). Запуск: TZ=Europe/Kyiv node --test tests/
+// Тести чистої логіки (src/core.gs). Запуск: TZ=Europe/Kyiv node --test tests/core.test.js
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
