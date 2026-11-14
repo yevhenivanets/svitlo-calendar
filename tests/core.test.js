@@ -140,6 +140,30 @@ test('regexHeader: незнайомий формат або дві різні д
   assert.strictEqual(C.regexHeader('Зміни на 22:13 04.11.2026 до графіка\nЧерга 2.2: 02-04').date, null);
 });
 
+test('postQueue: черги немає в пості-графіку -> відключення на дату скасовано (#1785 -> #1786, 14.11)', () => {
+  const live = C.parsePosts(fs.readFileSync(path.join(__dirname, 'fixtures/channel_2026-11-14.html'), 'utf8'));
+  const p85 = live.find((p) => p.id === 1785), p86 = live.find((p) => p.id === 1786);
+  assert.deepStrictEqual(C.postQueue(p85.text, '2.2'), { intervals: [{ start: '22:00', end: '24:00' }], cancelled: false });
+  assert.deepStrictEqual(C.postQueue(p86.text, '2.2'), { intervals: [], cancelled: true });
+  assert.deepStrictEqual(C.regexHeader(p86.text), { kind: 'gpv_change', date: '2026-11-14' });
+  assert.strictEqual(C.postQueue(p86.text, '4.1').cancelled, false); // інші черги в пості є
+  assert.deepStrictEqual(C.postQueue('Черга 2.2: —', '2.2'), { intervals: [], cancelled: false });
+});
+
+test('planSync: черга зникла з поста -> майбутні події дати видаляються, інші дати не чіпаються', () => {
+  const now = new Date(2026, 10, 14, 18, 30);
+  const before = C.desiredEvents({ '2026-11-14': { post: 1785, intervals: [{ start: '22:00', end: '24:00' }] },
+    '2026-11-15': { post: 1790, intervals: [{ start: '10:00', end: '12:00' }] } }, ['2026-11-14', '2026-11-15'], 15);
+  const existing = before.map((e) => ({ key: e.key, owner: e.owner, start: e.start, end: e.end }));
+  assert.strictEqual(existing.length, 4); // 14.11: вимкнення 22:00 і увімкнення 00:00 (15.11); 15.11: 10-12
+  const after = C.desiredEvents({ '2026-11-14': { post: 1786, intervals: [] },
+    '2026-11-15': { post: 1790, intervals: [{ start: '10:00', end: '12:00' }] } }, ['2026-11-14', '2026-11-15'], 15);
+  const plan = C.planSync(after, existing, ['2026-11-14', '2026-11-15'], now);
+  assert.deepStrictEqual(plan.del.map((e) => e.key.split('|')[0] + ' ' + e.owner + ' ' + hm(e.start)),
+    ['off 2026-11-14 22:00', 'on 2026-11-14 00:00']);
+  assert.deepStrictEqual(plan.create, []);
+});
+
 test('hasBadInterval: нерозібраний інтервал', () => {
   assert.ok(C.hasBadInterval(C.regexQueue('Черга 2.2: 02-04, з 10 до 12', '2.2')));
   assert.ok(!C.hasBadInterval(C.regexQueue('Черга 2.2: 02-04, 20-21:30', '2.2')));

@@ -42,7 +42,8 @@ console.log('Черга ' + api.cfg('QUEUE') + ', канал ' + api.cfg('CHANNE
 console.log('Графіки з постів:', changed.join(', ') || '-');
 console.log('Викликів Gemini: ' + (state.geminiCalls || 0));
 for (const [d, s] of Object.entries(state.schedules).sort()) {
-  console.log('  ' + d + ' (#' + s.post + '): ' + s.intervals.map((i) => i.start + '-' + i.end).join(', '));
+  console.log('  ' + d + ' (#' + s.post + '): ' + (s.intervals.map((i) => i.start + '-' + i.end).join(', ') ||
+    (s.cancelled ? 'черги в пості немає - відключення скасовано' : 'без відключень')));
 }
 if (state.errors.length) console.log('Помилки:\n  ' + state.errors.join('\n  '));
 

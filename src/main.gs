@@ -150,13 +150,14 @@ function ingest_(state) {
   var geminiOk = !(state.geminiPauseUntil > Date.now());
   var changed = [];
   posts.forEach(function (p) {
-    var h = hashText(p.text + '|' + queue);
+    // |v2 - з правилом "черги немає = скасовано": після оновлення пости за 2 дні перечитуються один раз
+    var h = hashText(p.text + '|' + queue + '|v2');
     if (state.seen[p.id] === h) return;
     var old = p.time && new Date(p.time).getTime() < Date.now() - 2 * 86400000;
     if (old || !looksLikeSchedule(p.text)) { state.seen[p.id] = h; return; } // старе або не графік
 
-    var rx = regexQueue(p.text, queue);
-    if (rx === null) { state.seen[p.id] = h; return; } // у пості немає цієї черги
+    var pq = postQueue(p.text, queue); // черги в пості немає -> на цю дату відключення скасовано, intervals []
+    var rx = pq.intervals;
     if (hasBadInterval(rx)) {
       state.seen[p.id] = h;
       logError_(state, 'Пост #' + p.id + ': не розібрано рядок черги ' + JSON.stringify(rx) + ' - пропущено');
@@ -199,8 +200,8 @@ function ingest_(state) {
     var cur = state.schedules[date];
     if (cur && cur.post > p.id) return; // уже є новіший пост на цю дату
     if (cur && sameIntervals(cur.intervals, rx)) { cur.post = p.id; cur.at = p.time; return; } // для черги нічого не змінилось
-    state.schedules[date] = { post: p.id, intervals: rx, at: p.time, via: via };
-    changed.push(date + ' (#' + p.id + ', ' + via + ')');
+    state.schedules[date] = { post: p.id, intervals: rx, at: p.time, via: via, cancelled: pq.cancelled || undefined };
+    changed.push(date + ' (#' + p.id + ', ' + via + (pq.cancelled ? ', черги ' + queue + ' немає - скасовано' : '') + ')');
   });
   return changed;
 }

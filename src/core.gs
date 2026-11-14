@@ -64,6 +64,16 @@ function regexQueue(text, queue) {
 }
 
 /**
+ * Інтервали черги з поста-графіка. Рядка черги в пості немає зовсім - для неї відключення на дату поста
+ * скасовано (канал так пише зміни: #1785 "Черга 2.2: 22-24", а через три години #1786 на ту саму дату - вже без 2.2)
+ * -> intervals [] і cancelled; майбутні події цієї дати sync_ видалить.
+ */
+function postQueue(text, queue) {
+  var rx = regexQueue(text, queue);
+  return rx === null ? { intervals: [], cancelled: true } : { intervals: rx, cancelled: false };
+}
+
+/**
  * Тип і дата графіка з шапки поста без Gemini.
  * Дата графіка - та, що стоїть поруч із "за розпорядженням НЕК Укренерго":
  *   "07.11.2026 за розпорядженням ... буде діяти", "На 08.11.2026 за розпорядженням ... внесено зміни",
@@ -160,6 +170,6 @@ function planSync(desired, existing, managedDates, now) {
 
 if (typeof module !== 'undefined') {
   module.exports = { parsePosts: parsePosts, hashText: hashText, looksLikeSchedule: looksLikeSchedule, regexQueue: regexQueue,
-    regexHeader: regexHeader, hasBadInterval: hasBadInterval,
+    postQueue: postQueue, regexHeader: regexHeader, hasBadInterval: hasBadInterval,
     sameIntervals: sameIntervals, desiredEvents: desiredEvents, planSync: planSync, ymd: ymd, addDays: addDays };
 }
