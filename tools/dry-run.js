@@ -15,7 +15,9 @@ const props = {};
 const UrlFetchApp = {
   fetch(url, o = {}) {
     const q = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
-    const cfg = ['url = ' + q(url), 'silent', 'location', 'write-out = "\\n%{http_code}"'];
+    // UA як у UrlFetchApp: сайт обленерго за Cloudflare і пропускає лише браузерні UA (і такий)
+    const cfg = ['url = ' + q(url), 'silent', 'location', 'write-out = "\\n%{http_code}"',
+      'user-agent = "Mozilla/5.0 (compatible; Google-Apps-Script; beanserver; +https://script.google.com; id: dry-run)"'];
     if (o.method === 'post') {
       cfg.push('request = "POST"', 'header = "Content-Type: application/json"', 'data-binary = ' + q(o.payload));
     }
@@ -32,12 +34,22 @@ const PropertiesService = { getScriptProperties: () => ({
 }) };
 const Utilities = { formatDate: (d) => d.toTimeString().slice(0, 5) };
 
+// Адреса аварійних - з local.env (як у deploy.sh -> src/local.gs)
+const LOCAL_CONFIG = {};
+const localEnv = path.join(__dirname, '../local.env');
+if (fs.existsSync(localEnv)) for (const l of fs.readFileSync(localEnv, 'utf8').split('\n')) {
+  const m = l.match(/^([A-Z_]+)=(.*)$/);
+  if (m && !m[1].startsWith('EM_API_')) LOCAL_CONFIG[m[1]] = m[2].trim();
+}
+
 const code = ['core.gs', 'config.gs', 'main.gs'].map((f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8')).join('\n');
-const api = new Function('UrlFetchApp', 'PropertiesService', 'Utilities', 'console', 'module',
-  code + '\nreturn { ingest_, loadState_, desiredEvents, addDays, ymd, cfg };')(UrlFetchApp, PropertiesService, Utilities, console, undefined);
+const api = new Function('UrlFetchApp', 'PropertiesService', 'Utilities', 'console', 'module', 'LOCAL_CONFIG',
+  code + '\nreturn { ingest_, ingestEmergency_, loadState_, desiredEvents, emergencySpans, addDays, ymd, cfg };')(
+  UrlFetchApp, PropertiesService, Utilities, console, undefined, LOCAL_CONFIG);
 
 const state = api.loadState_();
 const changed = api.ingest_(state);
+const emChanged = api.ingestEmergency_(state);
 console.log('Черга ' + api.cfg('QUEUE') + ', канал ' + api.cfg('CHANNEL'));
 console.log('Графіки з постів:', changed.join(', ') || '-');
 console.log('Викликів Gemini: ' + (state.geminiCalls || 0));
@@ -45,15 +57,23 @@ for (const [d, s] of Object.entries(state.schedules).sort()) {
   console.log('  ' + d + ' (#' + s.post + '): ' + (s.intervals.map((i) => i.start + '-' + i.end).join(', ') ||
     (s.cancelled ? 'черги в пості немає - відключення скасовано' : 'без відключень')));
 }
+if (api.cfg('EM_URL')) {
+  console.log('\nАварійні (' + api.cfg('EM_URL') + ', вул. ' + api.cfg('EM_STREET') + (api.cfg('EM_HOUSE') ? ', буд. ' + api.cfg('EM_HOUSE') : '') +
+    '): записів на сторінці ' + (state.emTotal ?? '-') + ', для адреси:');
+  for (const e of Object.values(state.em || {})) console.log('  ' + e.start + ' - ' + e.end.slice(11) + '  ' + e.reason + '  ' + e.place);
+  if (!Object.keys(state.em || {}).length) console.log('  немає');
+} else console.log('\nАварійні: вимкнено (немає EM_URL у local.env)');
 if (state.errors.length) console.log('Помилки:\n  ' + state.errors.join('\n  '));
 
 const today = api.ymd(new Date());
 const horizon = [today, api.addDays(today, 1)];
-const ev = api.desiredEvents(state.schedules, [api.addDays(today, -1)].concat(horizon), 15)
+const em = api.cfg('EM_URL') ? api.emergencySpans(state.em || {}, String(api.cfg('EM_TRIM_ON_GONE')) === 'true') : [];
+const ev = api.desiredEvents(state.schedules, [api.addDays(today, -1)].concat(horizon), 15, em)
   .filter((e) => horizon.includes(e.owner));
 const hm = (d) => api.ymd(d).slice(5) + ' ' + d.toTimeString().slice(0, 5);
 console.log('\nПодії в календарі на ' + horizon.join(' і ') + ':');
 for (const e of ev) {
   console.log('  ' + (e.kind === 'off' ? 'Світла немає        ' : 'Світло повертається ') + hm(e.start) +
-    (e.kind === 'off' ? ' - ' + hm(e.end) : '') + '  (нагадування о ' + hm(new Date(e.start - 10 * 60000)).slice(6) + ')');
+    (e.kind === 'off' ? ' - ' + hm(e.end) : '') + '  (нагадування о ' + hm(new Date(e.start - 10 * 60000)).slice(6) + ')' +
+    (e.kind === 'off' && e.em.length ? '  [аварійні: ' + e.em.join(', ') + (e.post ? ' + ГПВ #' + e.post : '') + ']' : ''));
 }

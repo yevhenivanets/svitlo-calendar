@@ -123,10 +123,12 @@ function at_(dateStr, hhmm) {
 
 /**
  * schedules: {'2026-11-07': {post, intervals:[{start,end}]}}; dates - які дати брати.
- * Повертає бажані події: [{key, kind:'off'|'on', start:Date, end:Date, owner, post}].
- * Суміжні й перекриті інтервали склеюються, зокрема через північ.
+ * extra - інтервали з інших джерел (аварійні відключення): [{start:Date, end:Date, owner, label}].
+ * Повертає бажані події: [{key, kind:'off'|'on', start:Date, end:Date, owner, post, em:[label]}].
+ * Суміжні й перекриті інтервали склеюються, зокрема через північ і між джерелами (ГПВ 18-20 + аварійне 14:24-21:00 ->
+ * 14:24-21:00). Подія, в якій є аварійний інтервал, має інший ключ ('|em'), бо в неї інша назва.
  */
-function desiredEvents(schedules, dates, onMinutes) {
+function desiredEvents(schedules, dates, onMinutes, extra) {
   var spans = [];
   dates.forEach(function (d) {
     var s = schedules[d];
@@ -135,21 +137,30 @@ function desiredEvents(schedules, dates, onMinutes) {
       spans.push({ start: at_(d, iv.start), end: at_(d, iv.end), owner: d, post: s.post });
     });
   });
+  (extra || []).forEach(function (x) {
+    spans.push({ start: x.start, end: x.end, owner: x.owner, label: x.label || 'аварійне' });
+  });
   spans.sort(function (a, b) { return a.start - b.start; });
   var merged = [];
   spans.forEach(function (sp) {
     var last = merged[merged.length - 1];
     if (last && sp.start <= last.end) {
-      if (sp.end > last.end) { last.end = sp.end; last.endOwner = sp.owner; last.endPost = sp.post; }
+      if (sp.end > last.end) { last.end = sp.end; last.endOwner = sp.owner; last.endPost = sp.post || last.endPost; }
+      if (!last.post && sp.post) last.post = sp.post;
+      if (sp.label) last.em.push(sp.label);
     } else {
-      merged.push({ start: sp.start, end: sp.end, owner: sp.owner, post: sp.post, endOwner: sp.owner, endPost: sp.post });
+      merged.push({ start: sp.start, end: sp.end, owner: sp.owner, post: sp.post, endOwner: sp.owner, endPost: sp.post,
+        em: sp.label ? [sp.label] : [] });
     }
   });
   var ev = [];
   merged.forEach(function (m) {
     if (m.end <= m.start) return;
-    ev.push({ key: 'off|' + m.start.getTime() + '|' + m.end.getTime(), kind: 'off', start: m.start, end: m.end, owner: m.owner, post: m.post });
-    ev.push({ key: 'on|' + m.end.getTime(), kind: 'on', start: m.end, end: new Date(m.end.getTime() + onMinutes * 60000), owner: m.endOwner, post: m.endPost });
+    var em = m.em.length ? '|em' : '';
+    ev.push({ key: 'off|' + m.start.getTime() + '|' + m.end.getTime() + em, kind: 'off', start: m.start, end: m.end,
+      owner: m.owner, post: m.post, em: m.em });
+    ev.push({ key: 'on|' + m.end.getTime(), kind: 'on', start: m.end, end: new Date(m.end.getTime() + onMinutes * 60000),
+      owner: m.endOwner, post: m.endPost || m.post, em: m.em });
   });
   return ev;
 }
@@ -168,8 +179,120 @@ function planSync(desired, existing, managedDates, now) {
   return { create: toCreate, del: toDelete };
 }
 
+/* ---------- аварійні відключення обленерго (kiroe.com.ua/energy/emergency/<громада>) ---------- */
+
+/** "30.11.2026 14:24" -> "2026-11-30 14:24"; інакше null. */
+function emTime_(s) {
+  var m = String(s).match(/(\d{2})\.(\d{2})\.(\d{4})\s+(\d{1,2}):(\d{2})/);
+  return m ? m[3] + '-' + m[2] + '-' + m[1] + ' ' + (m[4].length < 2 ? '0' : '') + m[4] + ':' + m[5] : null;
+}
+
+function emDate_(s) {
+  var p = s.split(/[- :]/).map(Number);
+  return new Date(p[0], p[1] - 1, p[2], p[3], p[4]);
+}
+
+/**
+ * Таблиця сторінки аварійних відключень громади -> [{object, start, end, reason, type, published, place}].
+ * Рядок запису: 6 клітинок (енергооб'єкт, початок, кінець, причина, тип, дата оприлюднення), наступний рядок -
+ * одна клітинка colspan=5 з адресою: "Село, вул. Назва: 1, 2, 26а" або "Село, вул. Назва" (без будинків).
+ * Повертає null, якщо на сторінці немає таблиці (змінилась верстка або сторінка-заглушка) - тоді стан не чіпаємо.
+ */
+function parseEmergency(html) {
+  if (html.indexOf('Початок виконання робіт') < 0) return null;
+  var txt = function (s) { return decodeHtml_(s).replace(/\s+/g, ' ').trim(); };
+  var out = [];
+  var cur = null;
+  (html.match(/<tr[^>]*>[\s\S]*?<\/tr>/g) || []).forEach(function (row) {
+    var cells = [];
+    var re = /<td([^>]*)>([\s\S]*?)<\/td>/g;
+    var m;
+    while ((m = re.exec(row))) cells.push({ attr: m[1], text: txt(m[2]) });
+    if (cells.length === 6 && emTime_(cells[1].text) && emTime_(cells[2].text)) {
+      cur = { object: cells[0].text, start: emTime_(cells[1].text), end: emTime_(cells[2].text),
+        reason: cells[3].text, type: cells[4].text, published: cells[5].text };
+    } else if (cells.length === 1 && /colspan="5"/.test(cells[0].attr) && cur) {
+      cur.place = cells[0].text;
+      out.push(cur);
+      cur = null;
+    }
+  });
+  return out;
+}
+
+/** "Село, вул. Назва: , 1, 26а" -> {city:'Село', street:'вул. Назва', houses:['1','26а']}. */
+function parsePlace(place) {
+  var i = place.indexOf(',');
+  var city = i < 0 ? '' : place.slice(0, i).trim();
+  var rest = i < 0 ? place : place.slice(i + 1);
+  var j = rest.indexOf(':');
+  var street = (j < 0 ? rest : rest.slice(0, j)).trim();
+  var houses = j < 0 ? [] : rest.slice(j + 1).split(',').map(function (h) { return h.trim(); }).filter(String);
+  return { city: city, street: street, houses: houses };
+}
+
+/**
+ * Запис стосується адреси: населений пункт збігається, у назві вулиці є street окремим словом;
+ * якщо задано house і в записі є перелік будинків - будинок має бути в переліку (запис без будинків - уся вулиця).
+ */
+function matchEmergency(rec, city, street, house) {
+  if (!street) return false;
+  var p = parsePlace(rec.place || '');
+  var low = function (s) { return String(s).toLowerCase().replace(/[’']/g, '').trim(); };
+  if (city && low(p.city) !== low(city)) return false;
+  if (low(p.street).split(/[\s.]+/).indexOf(low(street)) < 0) return false;
+  if (house && p.houses.length) return p.houses.map(low).indexOf(low(house)) >= 0;
+  return true;
+}
+
+function emKey_(rec) {
+  return rec.start + '|' + rec.end + '|' + hashText(rec.place || '');
+}
+
+/**
+ * Стан аварійних записів адреси: {key: {start, end, reason, place, firstSeen, lastSeen, goneAt}} (час - мс).
+ * Новий запис додається, наявний оновлює lastSeen; запис, якого більше немає на сторінці, отримує goneAt
+ * (з'явився знову - goneAt знімається). Через 2 доби після кінця запис видаляється.
+ */
+function updateEmergency(em, matched, now) {
+  var seen = {};
+  matched.forEach(function (r) {
+    var k = emKey_(r);
+    seen[k] = true;
+    var cur = em[k];
+    if (cur) { cur.lastSeen = now; delete cur.goneAt; return; }
+    var p = parsePlace(r.place || '');
+    em[k] = { start: r.start, end: r.end, reason: r.reason,
+      place: p.street + (p.houses.length ? ' (' + p.houses.length + ' буд.)' : ''), firstSeen: now, lastSeen: now };
+  });
+  Object.keys(em).forEach(function (k) {
+    var e = em[k];
+    if (!seen[k] && !e.goneAt) e.goneAt = now;
+    if (emDate_(e.end).getTime() < now - 2 * 86400000) delete em[k];
+  });
+  return em;
+}
+
+/**
+ * Інтервали "світла немає" з аварійних записів: [початок, кінець] як на сайті. trimOnGone: запис зник зі сторінки
+ * раніше свого кінця -> вважаємо, що світло дали в момент зникнення (кінець = goneAt; зник до початку - інтервалу немає).
+ */
+function emergencySpans(em, trimOnGone) {
+  var out = [];
+  Object.keys(em).forEach(function (k) {
+    var e = em[k];
+    var s = emDate_(e.start), en = emDate_(e.end);
+    if (trimOnGone && e.goneAt && e.goneAt < en.getTime()) en = new Date(e.goneAt);
+    if (en <= s) return;
+    out.push({ start: s, end: en, owner: ymd(s), label: e.start.slice(11) + '-' + e.end.slice(11) + ' ' + e.reason });
+  });
+  return out.sort(function (a, b) { return a.start - b.start; });
+}
+
 if (typeof module !== 'undefined') {
   module.exports = { parsePosts: parsePosts, hashText: hashText, looksLikeSchedule: looksLikeSchedule, regexQueue: regexQueue,
     postQueue: postQueue, regexHeader: regexHeader, hasBadInterval: hasBadInterval,
-    sameIntervals: sameIntervals, desiredEvents: desiredEvents, planSync: planSync, ymd: ymd, addDays: addDays };
+    sameIntervals: sameIntervals, desiredEvents: desiredEvents, planSync: planSync, ymd: ymd, addDays: addDays,
+    parseEmergency: parseEmergency, parsePlace: parsePlace, matchEmergency: matchEmergency,
+    updateEmergency: updateEmergency, emergencySpans: emergencySpans };
 }

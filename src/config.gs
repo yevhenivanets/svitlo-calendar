@@ -16,12 +16,23 @@ var DEFAULTS = {
   ON_EVENT_MIN: '15',                    // тривалість події "Світло повертається"
   GEMINI_MODEL: 'gemini-3.8-flash',      // лише запасний варіант, коли regex не визначив дату графіка
   GEMINI_PAUSE_MIN: '30',                // після помилки Gemini (ліміт, мережа) - не кликати стільки хвилин
-  CHECK_EVERY_MIN: '5'                   // 1, 5, 10, 15 або 30 (після зміни - запустити setup)
+  CHECK_EVERY_MIN: '5',                  // 1, 5, 10, 15 або 30 (після зміни - запустити setup)
+  // Аварійні відключення з сайту обленерго (kiroe.com.ua/energy/emergency/<номер громади>). Адресу в публічний код
+  // не кладемо: вона в local.env (не комітиться), deploy.sh переносить її в src/local.gs. Порожній EM_URL - вимкнено.
+  EM_URL: '',
+  EM_CITY: '',                           // населений пункт, як на сайті
+  EM_STREET: '',                         // назва вулиці без "вул." (окремим словом у назві)
+  EM_HOUSE: '',                          // будинок; порожньо - усі записи вулиці
+  EM_TRIM_ON_GONE: 'true',               // запис зник зі сторінки раніше кінця -> світло дали в момент зникнення
+  TITLE_EM: 'аварійні'                   // позначка в назві події, де є аварійне відключення
 };
 
+/** Script Properties -> src/local.gs (з local.env, не комітиться) -> DEFAULTS. */
 function cfg(key) {
   var v = PropertiesService.getScriptProperties().getProperty(key);
-  return v !== null && v !== '' ? v : DEFAULTS[key];
+  if (v !== null && v !== '') return v;
+  if (typeof LOCAL_CONFIG !== 'undefined' && LOCAL_CONFIG[key] !== undefined && LOCAL_CONFIG[key] !== '') return LOCAL_CONFIG[key];
+  return DEFAULTS[key];
 }
 
 function geminiKey_() {

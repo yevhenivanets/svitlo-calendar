@@ -3,3 +3,5 @@ src/secret.gs
 .clasprc.json
 node_modules/
 .DS_Store
+local.env
+src/local.gs

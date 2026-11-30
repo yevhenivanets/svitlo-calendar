@@ -168,3 +168,81 @@ test('hasBadInterval: нерозібраний інтервал', () => {
   assert.ok(C.hasBadInterval(C.regexQueue('Черга 2.2: 02-04, з 10 до 12', '2.2')));
   assert.ok(!C.hasBadInterval(C.regexQueue('Черга 2.2: 02-04, 20-21:30', '2.2')));
 });
+
+/* ---------- аварійні відключення з сайту обленерго (синтетична сторінка у верстці kiroe.com.ua, вигадані адреси) ---------- */
+
+const emHtml = fs.readFileSync(path.join(__dirname, 'fixtures/emergency_sample.html'), 'utf8');
+const emRecs = C.parseEmergency(emHtml);
+const at = (s) => new Date(s.replace(' ', 'T'));
+const mineOf = (house) => emRecs.filter((r) => C.matchEmergency(r, 'Тестове', 'Липова', house));
+
+test('parseEmergency: записи таблиці з часом і адресою; сторінка без таблиці -> null', () => {
+  assert.strictEqual(emRecs.length, 6);
+  assert.deepStrictEqual(emRecs[0], { object: '', start: '2026-11-30 14:24', end: '2026-11-30 19:00', reason: 'Застосування ГПВ',
+    type: '', published: '', place: 'Тестове, вул. Липова' });
+  assert.strictEqual(emRecs[5].end, '2026-12-01 02:00');
+  assert.strictEqual(C.parseEmergency('<html>Just a moment...</html>'), null);
+  assert.deepStrictEqual(C.parsePlace(emRecs[1].place), { city: 'Тестове', street: 'вул. Липова', houses: ['1', '10', '26а', '3'] });
+});
+
+test('matchEmergency: місто, вулиця окремим словом (не провулок Липовий), будинок у переліку або запис на всю вулицю', () => {
+  assert.deepStrictEqual(mineOf('').map((r) => r.start.slice(11)), ['14:24', '18:00', '23:00']);
+  assert.deepStrictEqual(mineOf('26А').map((r) => r.start.slice(11)), ['14:24', '18:00']); // 26а є, запис без будинків - теж
+  assert.deepStrictEqual(mineOf('40').map((r) => r.start.slice(11)), ['14:24', '23:00']);
+  assert.ok(!C.matchEmergency(emRecs[0], 'Тестове', '', ''));
+});
+
+test('аварійні + ГПВ: перекриті періоди -> один великий, "Світло повертається" лише в кінці (30.11: 13-21 і 22-24)', () => {
+  const em = C.updateEmergency({}, mineOf(''), at('2026-11-30 19:08').getTime());
+  const spans = C.emergencySpans(em, true);
+  const sched = { '2026-11-30': { post: 1911, intervals: [{ start: '13:00', end: '16:00' }, { start: '18:00', end: '20:00' }, { start: '22:00', end: '24:00' }] } };
+  const ev = C.desiredEvents(sched, ['2026-11-30'], 15, spans);
+  const off = ev.filter((e) => e.kind === 'off').map((e) => C.ymd(e.start).slice(5) + ' ' + hm(e.start) + '-' + hm(e.end));
+  const on = ev.filter((e) => e.kind === 'on').map((e) => C.ymd(e.start).slice(5) + ' ' + hm(e.start));
+  assert.deepStrictEqual(off, ['11-30 13:00-21:00', '11-30 22:00-02:00']); // 22-24 ГПВ + аварійне 23:00-02:00 - теж одне
+  assert.deepStrictEqual(on, ['11-30 21:00', '12-01 02:00']);
+  const big = ev.find((e) => e.kind === 'off');
+  assert.match(big.key, /\|em$/);
+  assert.strictEqual(big.post, 1911);
+  assert.deepStrictEqual(big.em, ['14:24-19:00 Застосування ГПВ', '18:00-21:00 Застосування ГПВ']);
+});
+
+test('лише аварійні, без ГПВ: 14:24-19:00 + 18:00-21:00 -> 14:24-21:00', () => {
+  const em = C.updateEmergency({}, mineOf('26а'), at('2026-11-30 19:08').getTime());
+  const ev = C.desiredEvents({}, ['2026-11-30'], 15, C.emergencySpans(em, true));
+  assert.deepStrictEqual(ev.map((e) => e.kind + ' ' + hm(e.start) + '-' + hm(e.end)), ['off 14:24-21:00', 'on 21:00-21:15']);
+  assert.strictEqual(ev[0].post, undefined);
+});
+
+test('updateEmergency: запис зник зі сторінки раніше кінця -> світло дали в момент зникнення (trimOnGone)', () => {
+  const t0 = at('2026-11-30 19:08').getTime();
+  const em = C.updateEmergency({}, mineOf('26а'), t0);
+  C.updateEmergency(em, [mineOf('26а')[0]], at('2026-11-30 20:10').getTime()); // 18:00-21:00 зник о 20:10
+  const gone = Object.values(em).find((e) => e.start.endsWith('18:00'));
+  assert.strictEqual(gone.goneAt, at('2026-11-30 20:10').getTime());
+  assert.deepStrictEqual(C.emergencySpans(em, true).map((s) => hm(s.start) + '-' + hm(s.end)), ['14:24-19:00', '18:00-20:10']);
+  assert.deepStrictEqual(C.emergencySpans(em, false).map((s) => hm(s.start) + '-' + hm(s.end)), ['14:24-19:00', '18:00-21:00']);
+  C.updateEmergency(em, mineOf('26а'), at('2026-11-30 20:14').getTime()); // з'явився знову - goneAt знято
+  assert.strictEqual(gone.goneAt, undefined);
+  assert.strictEqual(gone.firstSeen, t0);
+});
+
+test('updateEmergency: зник до свого початку -> інтервалу немає; через 2 доби після кінця - видаляється', () => {
+  const em = C.updateEmergency({}, mineOf('40'), at('2026-11-30 19:08').getTime());
+  C.updateEmergency(em, [mineOf('40')[0]], at('2026-11-30 22:00').getTime()); // 23:00-02:00 скасували о 22:00
+  assert.deepStrictEqual(C.emergencySpans(em, true).map((s) => hm(s.start)), ['14:24']);
+  C.updateEmergency(em, [], at('2026-12-03 03:00').getTime());
+  assert.deepStrictEqual(Object.keys(em), []);
+});
+
+test('planSync: аварійне додалось до сьогоднішньої події ГПВ -> стара майбутня видаляється, нова одна велика створюється', () => {
+  const now = at('2026-11-30 19:20');
+  const sched = { '2026-11-30': { post: 1911, intervals: [{ start: '18:00', end: '20:00' }] } };
+  const before = C.desiredEvents(sched, ['2026-11-30'], 15);
+  const existing = before.map((e) => ({ key: e.key, owner: e.owner, start: e.start, end: e.end }));
+  const em = C.updateEmergency({}, mineOf('26а'), now.getTime());
+  const after = C.desiredEvents(sched, ['2026-11-30'], 15, C.emergencySpans(em, true));
+  const plan = C.planSync(after, existing, ['2026-11-30'], now);
+  assert.deepStrictEqual(plan.del.map((e) => e.key.split('|')[0] + ' ' + hm(e.start)), ['off 18:00', 'on 20:00']);
+  assert.deepStrictEqual(plan.create.map((e) => e.kind + ' ' + hm(e.start) + '-' + hm(e.end)), ['off 14:24-21:00', 'on 21:00-21:15']);
+});

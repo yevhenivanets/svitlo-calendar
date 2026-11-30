@@ -22,6 +22,19 @@ if [ -z "$key" ]; then echo "Немає GEMINI_API_KEY у $ENV_FILE" >&2; exit 1
 umask 077
 printf '// Згенеровано deploy.sh з .env - не комітити (є в .gitignore)\nvar GEMINI_API_KEY_FROM_ENV = "%s";\n' "$key" > src/secret.gs
 
+# Адреса для аварійних відключень - з local.env (не комітиться, репо публічний) у src/local.gs (теж у .gitignore).
+# Ключі EM_API_* потрібні лише локальному tools/watch-emergency.js і в Apps Script не йдуть.
+node -e '
+const fs = require("fs");
+const f = process.argv[1];
+const cfg = {};
+if (fs.existsSync(f)) for (const l of fs.readFileSync(f, "utf8").split("\n")) {
+  const m = l.match(/^([A-Z_]+)=(.*)$/);
+  if (m && !m[1].startsWith("EM_API_")) cfg[m[1]] = m[2].trim();
+}
+process.stdout.write("// Згенеровано deploy.sh з local.env - не комітити (є в .gitignore)\nvar LOCAL_CONFIG = " + JSON.stringify(cfg, null, 2) + ";\n");
+' "${LOCAL_ENV:-local.env}" > src/local.gs
+
 if [ ! -f .clasp.json ]; then
   cp src/appsscript.json /tmp/svitlo-appsscript.json # clasp create може перезаписати маніфест
   "${CLASP[@]}" create-script --type standalone --title "Svitlo calendar" --rootDir src

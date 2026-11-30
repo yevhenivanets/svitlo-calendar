@@ -81,12 +81,17 @@ function run() {
   try {
     checkAccount_();
     var state = loadState_();
-    var changed = ingest_(state);
+    // Джерела незалежні: збій каналу не зупиняє аварійні з сайту і навпаки (календар синхронізуємо з тим, що є).
+    var changed = [], tgError = null;
+    try { changed = ingest_(state); } catch (e) { tgError = e; }
+    var em = ingestEmergency_(state);
+    if (em) changed.push(em);
     var res = sync_(state);
     saveState_(state);
     if (changed.length || res.created || res.deleted) {
       console.log('Нові графіки: ' + (changed.join(', ') || '-') + '; подій створено ' + res.created + ', видалено ' + res.deleted);
     }
+    if (tgError) throw tgError; // лист від Apps Script про збій, як і раніше
   } finally {
     lock.releaseLock();
   }
@@ -94,10 +99,18 @@ function run() {
 
 function status() {
   var s = loadState_();
+  var fmt = function (ms) { return ms ? Utilities.formatDate(new Date(ms), 'Europe/Kiev', 'dd.MM HH:mm') : null; };
+  var em = Object.keys(s.em || {}).map(function (k) {
+    var e = s.em[k];
+    return e.start.slice(5) + ' - ' + e.end.slice(11) + ' ' + e.reason + ', ' + e.place + ' (бачили ' + fmt(e.firstSeen) +
+      ' - ' + fmt(e.lastSeen) + (e.goneAt ? ', зник ' + fmt(e.goneAt) : ', на сайті') + ')';
+  });
   console.log(JSON.stringify({ queue: cfg('QUEUE'), channel: cfg('CHANNEL'), calendar: cfg('CALENDAR'),
     schedules: s.schedules, errors: s.errors.slice(-10), seen: Object.keys(s.seen).length,
     geminiCalls: s.geminiCalls || 0,
-    geminiPausedUntil: s.geminiPauseUntil > Date.now() ? Utilities.formatDate(new Date(s.geminiPauseUntil), 'Europe/Kiev', 'dd.MM HH:mm') : null
+    geminiPausedUntil: s.geminiPauseUntil > Date.now() ? fmt(s.geminiPauseUntil) : null,
+    emergency: cfg('EM_URL') ? { url: cfg('EM_URL'), street: cfg('EM_STREET'), house: cfg('EM_HOUSE') || 'усі',
+      lastOk: fmt(s.emOkAt), recordsOnPage: s.emTotal, error: s.emErr || null, records: em } : 'вимкнено (EM_URL порожній)'
   }, null, 2));
 }
 
@@ -241,6 +254,47 @@ function gemini_(post, queue) {
   return JSON.parse(j.candidates[0].content.parts[0].text);
 }
 
+/* ---------- сайт обленерго -> аварійні відключення ---------- */
+
+/**
+ * Сторінка аварійних відключень громади (EM_URL) -> записи для адреси EM_CITY / EM_STREET / EM_HOUSE у state.em.
+ * Сторінка не відкрилась або без таблиці - попередні записи лишаються, помилка пишеться в status один раз.
+ * Повертає рядок для логу, якщо інтервали для адреси змінились, інакше null.
+ */
+function ingestEmergency_(state) {
+  var url = cfg('EM_URL');
+  if (!url || !cfg('EM_STREET')) return null;
+  state.em = state.em || {};
+  var fail = function (msg) {
+    if (state.emErr !== msg) logError_(state, 'Аварійні: ' + msg + ' - лишаю попередні записи');
+    state.emErr = msg;
+    return null;
+  };
+  var resp;
+  try {
+    resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+  } catch (e) {
+    return fail('не відкрилась сторінка (' + String(e.message).slice(0, 120) + ')');
+  }
+  if (resp.getResponseCode() !== 200) return fail('HTTP ' + resp.getResponseCode() + ' (Cloudflare?)');
+  var recs = parseEmergency(resp.getContentText());
+  if (!recs) return fail('на сторінці немає таблиці (Cloudflare або змінилась верстка)');
+  delete state.emErr;
+  var mine = recs.filter(function (r) { return matchEmergency(r, cfg('EM_CITY'), cfg('EM_STREET'), cfg('EM_HOUSE')); });
+  var trim = String(cfg('EM_TRIM_ON_GONE')).toLowerCase() === 'true';
+  var label = function () {
+    return emergencySpans(state.em, trim).map(function (s) {
+      return Utilities.formatDate(s.start, 'Europe/Kiev', 'dd.MM HH:mm') + '-' + Utilities.formatDate(s.end, 'Europe/Kiev', 'HH:mm');
+    }).join(', ');
+  };
+  var before = label();
+  updateEmergency(state.em, mine, Date.now());
+  state.emOkAt = Date.now();
+  state.emTotal = recs.length;
+  var after = label();
+  return after !== before ? 'аварійні: ' + (after || 'немає') : null;
+}
+
 /* ---------- графіки -> календар ---------- */
 
 function calendar_() {
@@ -265,9 +319,13 @@ function sync_(state) {
   var days = Number(cfg('DAYS'));
   var horizon = [];
   for (var i = 0; i < days; i++) horizon.push(addDays(today, i));
-  var managed = horizon.filter(function (d) { return state.schedules[d]; });
+  var em = cfg('EM_URL') ? emergencySpans(state.em || {}, String(cfg('EM_TRIM_ON_GONE')).toLowerCase() === 'true') : [];
+  var emDays = {};
+  em.forEach(function (s) { emDays[s.owner] = true; });
+  Object.keys(state.em || {}).forEach(function (k) { emDays[state.em[k].start.slice(0, 10)] = true; }); // і ті, що зникли до початку
+  var managed = horizon.filter(function (d) { return state.schedules[d] || emDays[d]; });
 
-  var desired = desiredEvents(state.schedules, [addDays(today, -1)].concat(horizon), Number(cfg('ON_EVENT_MIN')))
+  var desired = desiredEvents(state.schedules, [addDays(today, -1)].concat(horizon), Number(cfg('ON_EVENT_MIN')), em)
     .filter(function (e) { return horizon.indexOf(e.owner) >= 0 || e.end > now; });
 
   var cal = calendar_();
@@ -285,9 +343,13 @@ function sync_(state) {
   var queue = cfg('QUEUE');
   var stamp = Utilities.formatDate(now, 'Europe/Kiev', 'dd.MM HH:mm');
   plan.create.forEach(function (e) {
-    var title = (e.kind === 'off' ? cfg('TITLE_OFF') : cfg('TITLE_ON')) + ' (' + queue + ')';
+    var hasEm = e.em && e.em.length;
+    var title = (e.kind === 'off' ? cfg('TITLE_OFF') : cfg('TITLE_ON')) + ' (' + queue + (hasEm && e.kind === 'off' ? ', ' + cfg('TITLE_EM') : '') + ')';
+    var src = [];
+    if (e.post) src.push('Черга ' + queue + ', графік з поста https://t.me/' + channel + '/' + e.post);
+    if (hasEm) src.push('Аварійні відключення (' + cfg('EM_URL') + '): ' + e.em.join(', '));
     var ev = cal.createEvent(title, e.start, e.end, {
-      description: 'Черга ' + queue + ', графік з поста https://t.me/' + channel + '/' + e.post + '\nСтворено: ' + stamp
+      description: src.join('\n') + '\nСтворено: ' + stamp
     });
     ev.removeAllReminders();
     if (e.start.getTime() - remind * 60000 > now.getTime()) ev.addPopupReminder(remind);
