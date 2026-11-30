@@ -121,57 +121,63 @@ function at_(dateStr, hhmm) {
   return new Date(p[0], p[1] - 1, p[2], t[0], t[1]); // 24:00 -> 00:00 наступного дня
 }
 
-/**
- * schedules: {'2026-11-07': {post, intervals:[{start,end}]}}; dates - які дати брати.
- * extra - інтервали з інших джерел (аварійні відключення): [{start:Date, end:Date, owner, label}].
- * Повертає бажані події: [{key, kind:'off'|'on', start:Date, end:Date, owner, post, em:[label]}].
- * Аварійний запис - факт вимкнення: інтервал ГПВ, що з ним перекривається, починається не раніше за аварійний
- * (ГПВ 13-16, а на сайті вимкнули о 14:24 -> до 14:24 світло було, лишається 14:24-16:00).
- * Далі суміжні й перекриті інтервали склеюються, зокрема через північ і між джерелами (ГПВ 13-16 і 18-20 + аварійні
- * 14:24-19:00 і 18:00-21:00 -> 14:24-21:00). Подія, в якій є аварійний інтервал, має інший ключ ('|em'), бо в неї інша назва.
- */
-function desiredEvents(schedules, dates, onMinutes, extra) {
-  var spans = [];
-  var em = extra || [];
-  dates.forEach(function (d) {
-    var s = schedules[d];
-    if (!s) return;
-    s.intervals.forEach(function (iv) {
-      var sp = { start: at_(d, iv.start), end: at_(d, iv.end), owner: d, post: s.post };
-      var first = null;
-      em.forEach(function (x) {
-        if (x.start < sp.end && x.end > sp.start && (!first || x.start < first)) first = x.start;
-      });
-      if (first && first > sp.start) sp.start = first;
-      spans.push(sp);
-    });
-  });
-  em.forEach(function (x) {
-    spans.push({ start: x.start, end: x.end, owner: x.owner, label: x.label || 'аварійне' });
-  });
+/** Склейка суміжних і перекритих інтервалів (зокрема через північ): [{start, end, owner, post?, label?}] -> merged. */
+function mergeSpans_(spans) {
   spans.sort(function (a, b) { return a.start - b.start; });
   var merged = [];
   spans.forEach(function (sp) {
     var last = merged[merged.length - 1];
     if (last && sp.start <= last.end) {
-      if (sp.end > last.end) { last.end = sp.end; last.endOwner = sp.owner; last.endPost = sp.post || last.endPost; }
-      if (!last.post && sp.post) last.post = sp.post;
-      if (sp.label) last.em.push(sp.label);
+      if (sp.end > last.end) { last.end = sp.end; last.endOwner = sp.owner; last.endPost = sp.post; }
+      if (sp.label) last.labels.push(sp.label);
     } else {
       merged.push({ start: sp.start, end: sp.end, owner: sp.owner, post: sp.post, endOwner: sp.owner, endPost: sp.post,
-        em: sp.label ? [sp.label] : [] });
+        labels: sp.label ? [sp.label] : [] });
     }
   });
+  return merged.filter(function (m) { return m.end > m.start; });
+}
+
+/**
+ * ГПВ з каналу. schedules: {'2026-11-07': {post, intervals:[{start,end}]}}; dates - які дати брати.
+ * Повертає бажані події: [{key, kind:'off'|'on', start:Date, end:Date, owner, post}].
+ * Суміжні й перекриті інтервали склеюються, зокрема через північ.
+ */
+function desiredEvents(schedules, dates, onMinutes) {
+  var spans = [];
+  dates.forEach(function (d) {
+    var s = schedules[d];
+    if (!s) return;
+    s.intervals.forEach(function (iv) {
+      spans.push({ start: at_(d, iv.start), end: at_(d, iv.end), owner: d, post: s.post });
+    });
+  });
   var ev = [];
-  merged.forEach(function (m) {
-    if (m.end <= m.start) return;
-    var em = m.em.length ? '|em' : '';
-    ev.push({ key: 'off|' + m.start.getTime() + '|' + m.end.getTime() + em, kind: 'off', start: m.start, end: m.end,
-      owner: m.owner, post: m.post, em: m.em });
-    ev.push({ key: 'on|' + m.end.getTime(), kind: 'on', start: m.end, end: new Date(m.end.getTime() + onMinutes * 60000),
-      owner: m.endOwner, post: m.endPost || m.post, em: m.em });
+  mergeSpans_(spans).forEach(function (m) {
+    ev.push({ key: 'off|' + m.start.getTime() + '|' + m.end.getTime(), kind: 'off', start: m.start, end: m.end, owner: m.owner, post: m.post });
+    ev.push({ key: 'on|' + m.end.getTime(), kind: 'on', start: m.end, end: new Date(m.end.getTime() + onMinutes * 60000), owner: m.endOwner, post: m.endPost });
   });
   return ev;
+}
+
+/**
+ * Аварійні відключення з сайту - окремі події, з ГПВ не змішуються (у календарі видно, як вони перетинаються).
+ * Аварійні записи між собою склеюються: 14:24-19:00 + 18:00-21:00 -> одна подія 14:24-21:00 і одне
+ * "Світло повертається" о 21:00. em: [{start:Date, end:Date, owner, label}] (emergencySpans).
+ * Ключі з префіксом 'em', щоб не збігатися з подіями ГПВ (напр. увімкнення в той самий час).
+ */
+function emergencyEvents(em, onMinutes) {
+  var ev = [];
+  mergeSpans_(em.map(function (x) { return { start: x.start, end: x.end, owner: x.owner, label: x.label || 'аварійне' }; }))
+    .forEach(function (m) {
+      ev.push({ key: 'emoff|' + m.start.getTime() + '|' + m.end.getTime(), kind: 'off', em: m.labels, start: m.start, end: m.end, owner: m.owner });
+      ev.push({ key: 'emon|' + m.end.getTime(), kind: 'on', em: m.labels, start: m.end, end: new Date(m.end.getTime() + onMinutes * 60000), owner: m.endOwner });
+    });
+  return ev;
+}
+
+function isEmergencyKey(key) {
+  return String(key).indexOf('em') === 0;
 }
 
 /** Порівняння бажаних і наявних подій. existing: [{key, owner, start, end, ref}]. Чіпаємо лише те, що ще не закінчилось. */
@@ -303,5 +309,5 @@ if (typeof module !== 'undefined') {
     postQueue: postQueue, regexHeader: regexHeader, hasBadInterval: hasBadInterval,
     sameIntervals: sameIntervals, desiredEvents: desiredEvents, planSync: planSync, ymd: ymd, addDays: addDays,
     parseEmergency: parseEmergency, parsePlace: parsePlace, matchEmergency: matchEmergency,
-    updateEmergency: updateEmergency, emergencySpans: emergencySpans };
+    updateEmergency: updateEmergency, emergencySpans: emergencySpans, emergencyEvents: emergencyEvents, isEmergencyKey: isEmergencyKey };
 }

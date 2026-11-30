@@ -313,20 +313,27 @@ function calendar_() {
   return cal;
 }
 
+/**
+ * Два незалежні набори подій: ГПВ з каналу ("Світла немає (2.2)") і аварійні з сайту ("Світла немає (аварійні)",
+ * червоні) - не змішуються, у календарі видно, як вони перетинаються. Кожен набір звіряється окремо, зі своїми датами.
+ */
 function sync_(state) {
   var now = new Date();
   var today = ymd(now);
   var days = Number(cfg('DAYS'));
   var horizon = [];
   for (var i = 0; i < days; i++) horizon.push(addDays(today, i));
-  var em = cfg('EM_URL') ? emergencySpans(state.em || {}, String(cfg('EM_TRIM_ON_GONE')).toLowerCase() === 'true') : [];
-  var emDays = {};
-  em.forEach(function (s) { emDays[s.owner] = true; });
-  Object.keys(state.em || {}).forEach(function (k) { emDays[state.em[k].start.slice(0, 10)] = true; }); // і ті, що зникли до початку
-  var managed = horizon.filter(function (d) { return state.schedules[d] || emDays[d]; });
+  var onMin = Number(cfg('ON_EVENT_MIN'));
+  var keep = function (e) { return horizon.indexOf(e.owner) >= 0 || e.end > now; };
 
-  var desired = desiredEvents(state.schedules, [addDays(today, -1)].concat(horizon), Number(cfg('ON_EVENT_MIN')), em)
-    .filter(function (e) { return horizon.indexOf(e.owner) >= 0 || e.end > now; });
+  var gpv = desiredEvents(state.schedules, [addDays(today, -1)].concat(horizon), onMin).filter(keep);
+  var gpvDays = horizon.filter(function (d) { return state.schedules[d]; });
+
+  var emOn = !!cfg('EM_URL');
+  var em = emOn ? emergencyEvents(emergencySpans(state.em || {}, String(cfg('EM_TRIM_ON_GONE')).toLowerCase() === 'true'), onMin).filter(keep) : [];
+  var emSeen = {};
+  Object.keys(state.em || {}).forEach(function (k) { emSeen[state.em[k].start.slice(0, 10)] = true; }); // і ті, що зникли до початку
+  var emDays = emOn ? [addDays(today, -1)].concat(horizon).filter(function (d) { return emSeen[d]; }) : [];
 
   var cal = calendar_();
   var from = new Date(now.getTime() - 86400000);
@@ -334,27 +341,30 @@ function sync_(state) {
   var existing = cal.getEvents(from, to).filter(function (e) { return e.getTag(TAG); }).map(function (e) {
     return { key: e.getTag(TAG), owner: e.getTag('owner'), start: e.getStartTime(), end: e.getEndTime(), ref: e };
   });
-
-  var plan = planSync(desired, existing, managed, now);
-  plan.del.forEach(function (e) { e.ref.deleteEvent(); });
+  var isEm = function (e) { return isEmergencyKey(e.key); };
+  var notEm = function (e) { return !isEmergencyKey(e.key); };
+  var p1 = planSync(gpv, existing.filter(notEm), gpvDays, now);
+  var p2 = planSync(em, existing.filter(isEm), emDays, now);
+  var del = p1.del.concat(p2.del);
+  var create = p1.create.concat(p2.create);
+  del.forEach(function (e) { e.ref.deleteEvent(); });
 
   var remind = Number(cfg('REMIND_MIN'));
   var channel = cfg('CHANNEL');
   var queue = cfg('QUEUE');
   var stamp = Utilities.formatDate(now, 'Europe/Kiev', 'dd.MM HH:mm');
-  plan.create.forEach(function (e) {
-    var hasEm = e.em && e.em.length;
-    var title = (e.kind === 'off' ? cfg('TITLE_OFF') : cfg('TITLE_ON')) + ' (' + queue + (hasEm && e.kind === 'off' ? ', ' + cfg('TITLE_EM') : '') + ')';
-    var src = [];
-    if (e.post) src.push('Черга ' + queue + ', графік з поста https://t.me/' + channel + '/' + e.post);
-    if (hasEm) src.push('Аварійні відключення (' + cfg('EM_URL') + '): ' + e.em.join(', '));
-    var ev = cal.createEvent(title, e.start, e.end, {
-      description: src.join('\n') + '\nСтворено: ' + stamp
-    });
+  create.forEach(function (e) {
+    var emEv = isEmergencyKey(e.key);
+    var title = (e.kind === 'off' ? cfg('TITLE_OFF') : cfg('TITLE_ON')) + ' (' + (emEv ? cfg('TITLE_EM') : queue) + ')';
+    var description = emEv
+      ? 'Аварійні відключення для ' + cfg('EM_STREET') + (cfg('EM_HOUSE') ? ', ' + cfg('EM_HOUSE') : '') + ' (' + cfg('EM_URL') + '):\n' + e.em.join('\n')
+      : 'Черга ' + queue + ', графік з поста https://t.me/' + channel + '/' + e.post;
+    var ev = cal.createEvent(title, e.start, e.end, { description: description + '\nСтворено: ' + stamp });
     ev.removeAllReminders();
     if (e.start.getTime() - remind * 60000 > now.getTime()) ev.addPopupReminder(remind);
+    if (emEv) ev.setColor(CalendarApp.EventColor.RED);
     ev.setTag(TAG, e.key);
     ev.setTag('owner', e.owner);
   });
-  return { created: plan.create.length, deleted: plan.del.length };
+  return { created: create.length, deleted: del.length };
 }

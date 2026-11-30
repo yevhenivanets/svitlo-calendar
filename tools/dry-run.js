@@ -44,7 +44,7 @@ if (fs.existsSync(localEnv)) for (const l of fs.readFileSync(localEnv, 'utf8').s
 
 const code = ['core.gs', 'config.gs', 'main.gs'].map((f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8')).join('\n');
 const api = new Function('UrlFetchApp', 'PropertiesService', 'Utilities', 'console', 'module', 'LOCAL_CONFIG',
-  code + '\nreturn { ingest_, ingestEmergency_, loadState_, desiredEvents, emergencySpans, addDays, ymd, cfg };')(
+  code + '\nreturn { ingest_, ingestEmergency_, loadState_, desiredEvents, emergencyEvents, emergencySpans, addDays, ymd, cfg };')(
   UrlFetchApp, PropertiesService, Utilities, console, undefined, LOCAL_CONFIG);
 
 const state = api.loadState_();
@@ -67,13 +67,17 @@ if (state.errors.length) console.log('Помилки:\n  ' + state.errors.join('
 
 const today = api.ymd(new Date());
 const horizon = [today, api.addDays(today, 1)];
-const em = api.cfg('EM_URL') ? api.emergencySpans(state.em || {}, String(api.cfg('EM_TRIM_ON_GONE')) === 'true') : [];
-const ev = api.desiredEvents(state.schedules, [api.addDays(today, -1)].concat(horizon), 15, em)
-  .filter((e) => horizon.includes(e.owner));
+const em = api.cfg('EM_URL') ? api.emergencyEvents(api.emergencySpans(state.em || {}, String(api.cfg('EM_TRIM_ON_GONE')) === 'true'), 15) : [];
+const gpv = api.desiredEvents(state.schedules, [api.addDays(today, -1)].concat(horizon), 15).filter((e) => horizon.includes(e.owner));
 const hm = (d) => api.ymd(d).slice(5) + ' ' + d.toTimeString().slice(0, 5);
-console.log('\nПодії в календарі на ' + horizon.join(' і ') + ':');
-for (const e of ev) {
-  console.log('  ' + (e.kind === 'off' ? 'Світла немає        ' : 'Світло повертається ') + hm(e.start) +
-    (e.kind === 'off' ? ' - ' + hm(e.end) : '') + '  (нагадування о ' + hm(new Date(e.start - 10 * 60000)).slice(6) + ')' +
-    (e.kind === 'off' && e.em.length ? '  [аварійні: ' + e.em.join(', ') + (e.post ? ' + ГПВ #' + e.post : '') + ']' : ''));
-}
+const show = (title, list, suffix) => {
+  console.log('\n' + title);
+  if (!list.length) console.log('  немає');
+  for (const e of list) {
+    console.log('  ' + (e.kind === 'off' ? 'Світла немає (' + suffix + ')        ' : 'Світло повертається (' + suffix + ') ') + hm(e.start) +
+      (e.kind === 'off' ? ' - ' + hm(e.end) : '') + '  (нагадування о ' + hm(new Date(e.start - 10 * 60000)).slice(6) + ')' +
+      (e.kind === 'off' && e.em ? '  [' + e.em.join(', ') + ']' : ''));
+  }
+};
+show('Події ГПВ на ' + horizon.join(' і ') + ':', gpv, api.cfg('QUEUE'));
+show('Аварійні події (окремо, червоні):', em.filter((e) => e.end > new Date(Date.now() - 86400000)), 'аварійні');
