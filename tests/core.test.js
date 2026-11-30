@@ -192,14 +192,15 @@ test('matchEmergency: місто, вулиця окремим словом (не
   assert.ok(!C.matchEmergency(emRecs[0], 'Тестове', '', ''));
 });
 
-test('аварійні + ГПВ: перекриті періоди -> один великий, "Світло повертається" лише в кінці (30.11: 13-21 і 22-24)', () => {
+test('аварійні + ГПВ: ГПВ до фактичного вимкнення не діяв, перекриті періоди -> один великий, "Світло повертається" лише в кінці (30.11: 14:24-21:00)', () => {
   const em = C.updateEmergency({}, mineOf(''), at('2026-11-30 19:08').getTime());
   const spans = C.emergencySpans(em, true);
   const sched = { '2026-11-30': { post: 1911, intervals: [{ start: '13:00', end: '16:00' }, { start: '18:00', end: '20:00' }, { start: '22:00', end: '24:00' }] } };
   const ev = C.desiredEvents(sched, ['2026-11-30'], 15, spans);
   const off = ev.filter((e) => e.kind === 'off').map((e) => C.ymd(e.start).slice(5) + ' ' + hm(e.start) + '-' + hm(e.end));
   const on = ev.filter((e) => e.kind === 'on').map((e) => C.ymd(e.start).slice(5) + ' ' + hm(e.start));
-  assert.deepStrictEqual(off, ['11-30 13:00-21:00', '11-30 22:00-02:00']); // 22-24 ГПВ + аварійне 23:00-02:00 - теж одне
+  // ГПВ 13-16: вимкнули о 14:24 -> з 14:24; 22-24 + аварійне 23:00-02:00 -> з 23:00, одне до 02:00
+  assert.deepStrictEqual(off, ['11-30 14:24-21:00', '11-30 23:00-02:00']);
   assert.deepStrictEqual(on, ['11-30 21:00', '12-01 02:00']);
   const big = ev.find((e) => e.kind === 'off');
   assert.match(big.key, /\|em$/);
@@ -245,4 +246,14 @@ test('planSync: аварійне додалось до сьогоднішньо�
   const plan = C.planSync(after, existing, ['2026-11-30'], now);
   assert.deepStrictEqual(plan.del.map((e) => e.key.split('|')[0] + ' ' + hm(e.start)), ['off 18:00', 'on 20:00']);
   assert.deepStrictEqual(plan.create.map((e) => e.kind + ' ' + hm(e.start) + '-' + hm(e.end)), ['off 14:24-21:00', 'on 21:00-21:15']);
+});
+
+test('ГПВ обрізається лише аварійним, що з ним перекривається: кінець ГПВ лишається, інші інтервали не чіпаються', () => {
+  const sp = (a, b) => ({ start: at('2026-11-30 ' + a), end: at('2026-11-30 ' + b), owner: '2026-11-30', label: a + '-' + b });
+  const sched = { '2026-11-30': { post: 1911, intervals: [{ start: '10:00', end: '12:00' }, { start: '13:00', end: '16:00' }, { start: '22:00', end: '24:00' }] } };
+  const off = (extra) => C.desiredEvents(sched, ['2026-11-30'], 15, extra).filter((e) => e.kind === 'off').map((e) => hm(e.start) + '-' + hm(e.end));
+  assert.deepStrictEqual(off([]), ['10:00-12:00', '13:00-16:00', '22:00-00:00']);
+  assert.deepStrictEqual(off([sp('14:24', '15:00')]), ['10:00-12:00', '14:24-16:00', '22:00-00:00']); // плановий кінець ГПВ лишається
+  assert.deepStrictEqual(off([sp('12:40', '13:30')]), ['10:00-12:00', '12:40-16:00', '22:00-00:00']); // вимкнули раніше ГПВ - з 12:40
+  assert.deepStrictEqual(off([sp('16:30', '17:00')]), ['10:00-12:00', '13:00-16:00', '16:30-17:00', '22:00-00:00']); // не перекривається
 });

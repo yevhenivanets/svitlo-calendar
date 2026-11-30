@@ -125,19 +125,28 @@ function at_(dateStr, hhmm) {
  * schedules: {'2026-11-07': {post, intervals:[{start,end}]}}; dates - які дати брати.
  * extra - інтервали з інших джерел (аварійні відключення): [{start:Date, end:Date, owner, label}].
  * Повертає бажані події: [{key, kind:'off'|'on', start:Date, end:Date, owner, post, em:[label]}].
- * Суміжні й перекриті інтервали склеюються, зокрема через північ і між джерелами (ГПВ 18-20 + аварійне 14:24-21:00 ->
- * 14:24-21:00). Подія, в якій є аварійний інтервал, має інший ключ ('|em'), бо в неї інша назва.
+ * Аварійний запис - факт вимкнення: інтервал ГПВ, що з ним перекривається, починається не раніше за аварійний
+ * (ГПВ 13-16, а на сайті вимкнули о 14:24 -> до 14:24 світло було, лишається 14:24-16:00).
+ * Далі суміжні й перекриті інтервали склеюються, зокрема через північ і між джерелами (ГПВ 13-16 і 18-20 + аварійні
+ * 14:24-19:00 і 18:00-21:00 -> 14:24-21:00). Подія, в якій є аварійний інтервал, має інший ключ ('|em'), бо в неї інша назва.
  */
 function desiredEvents(schedules, dates, onMinutes, extra) {
   var spans = [];
+  var em = extra || [];
   dates.forEach(function (d) {
     var s = schedules[d];
     if (!s) return;
     s.intervals.forEach(function (iv) {
-      spans.push({ start: at_(d, iv.start), end: at_(d, iv.end), owner: d, post: s.post });
+      var sp = { start: at_(d, iv.start), end: at_(d, iv.end), owner: d, post: s.post };
+      var first = null;
+      em.forEach(function (x) {
+        if (x.start < sp.end && x.end > sp.start && (!first || x.start < first)) first = x.start;
+      });
+      if (first && first > sp.start) sp.start = first;
+      spans.push(sp);
     });
   });
-  (extra || []).forEach(function (x) {
+  em.forEach(function (x) {
     spans.push({ start: x.start, end: x.end, owner: x.owner, label: x.label || 'аварійне' });
   });
   spans.sort(function (a, b) { return a.start - b.start; });
