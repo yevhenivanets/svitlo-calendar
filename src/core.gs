@@ -162,16 +162,34 @@ function desiredEvents(schedules, dates, onMinutes) {
 
 /**
  * Аварійні відключення з сайту - окремі події, з ГПВ не змішуються (у календарі видно, як вони перетинаються).
- * Аварійні записи між собою склеюються: 14:24-19:00 + 18:00-21:00 -> одна подія 14:24-21:00 і одне
- * "Світло повертається" о 21:00. em: [{start:Date, end:Date, owner, label}] (emergencySpans).
- * Ключі з префіксом 'em', щоб не збігатися з подіями ГПВ (напр. увімкнення в той самий час).
+ * "Світла немає (аварійні)" - як на сайті: [початок, плановий кінець], записи між собою склеюються (14:24-19:00 + 18:00-21:00
+ * -> 14:24-21:00). "Світло повертається (аварійні)" - лише коли запис зник з сайту (30.11: зник 23:01-23:03, світло 23:04),
+ * о goneAt + notifyMin хв, щоб нагадування за REMIND_MIN прийшло одразу (через notifyMin - REMIND_MIN хв після зникнення).
+ * Правка запису (той самий адрес зник і в тому ж прогоні з'явився з іншим часом, 30.11 о 19:31) - не зникнення.
+ * Запис зник до свого початку (скасували) - не рахується зовсім. Ключі з префіксом 'em', щоб не збігатися з ГПВ.
+ * em - стан записів (updateEmergency).
  */
-function emergencyEvents(em, onMinutes) {
+function emergencyEvents(em, onMinutes, notifyMin) {
+  var list = Object.keys(em).map(function (k) { return em[k]; }).filter(function (e) {
+    return !(e.goneAt && e.goneAt <= emDate_(e.start).getTime());
+  });
+  var edited = function (e) {
+    return list.some(function (o) {
+      return o !== e && o.place === e.place && o.firstSeen <= e.goneAt + 60000 && (!o.goneAt || o.goneAt > e.goneAt);
+    });
+  };
+  var label = function (e) { return e.start.slice(11) + '-' + e.end.slice(11) + ' ' + e.reason; };
   var ev = [];
-  mergeSpans_(em.map(function (x) { return { start: x.start, end: x.end, owner: x.owner, label: x.label || 'аварійне' }; }))
+  mergeSpans_(list.map(function (e) { var s = emDate_(e.start); return { start: s, end: emDate_(e.end), owner: ymd(s), label: label(e) }; }))
     .forEach(function (m) {
       ev.push({ key: 'emoff|' + m.start.getTime() + '|' + m.end.getTime(), kind: 'off', em: m.labels, start: m.start, end: m.end, owner: m.owner });
-      ev.push({ key: 'emon|' + m.end.getTime(), kind: 'on', em: m.labels, start: m.end, end: new Date(m.end.getTime() + onMinutes * 60000), owner: m.endOwner });
+      var gone = list.filter(function (e) {
+        return e.goneAt && !edited(e) && emDate_(e.start) < m.end && emDate_(e.end) > m.start;
+      }).map(function (e) { return e.goneAt; });
+      if (!gone.length) return;
+      var t = Math.min.apply(null, gone);
+      var at = new Date(t + notifyMin * 60000);
+      ev.push({ key: 'emon|' + t, kind: 'on', em: m.labels, goneAt: new Date(t), start: at, end: new Date(at.getTime() + onMinutes * 60000), owner: m.owner });
     });
   return ev;
 }
@@ -250,12 +268,13 @@ function parsePlace(place) {
  * Запис стосується адреси: населений пункт збігається, у назві вулиці є street окремим словом;
  * якщо задано house і в записі є перелік будинків - будинок має бути в переліку (запис без будинків - уся вулиця).
  */
-function matchEmergency(rec, city, street, house) {
+function matchEmergency(rec, city, street, house, onlyStreet) {
   if (!street) return false;
   var p = parsePlace(rec.place || '');
   var low = function (s) { return String(s).toLowerCase().replace(/[’']/g, '').trim(); };
   if (city && low(p.city) !== low(city)) return false;
   if (low(p.street).split(/[\s.]+/).indexOf(low(street)) < 0) return false;
+  if (onlyStreet && p.houses.length) return false; // лише запис на всю вулицю, без переліку будинків
   if (house && p.houses.length) return p.houses.map(low).indexOf(low(house)) >= 0;
   return true;
 }
@@ -289,15 +308,16 @@ function updateEmergency(em, matched, now) {
 }
 
 /**
- * Інтервали "світла немає" з аварійних записів: [початок, кінець] як на сайті. trimOnGone: запис зник зі сторінки
- * раніше свого кінця -> вважаємо, що світло дали в момент зникнення (кінець = goneAt; зник до початку - інтервалу немає).
+ * Інтервали "світла немає" з аварійних записів: [початок, кінець] як на сайті. trimOnGone: запис зник зі сторінки ->
+ * світло дали в момент зникнення, і раніше, і пізніше планового кінця (30.11: кінець 21:00, зник 23:01-23:03, світло 23:04);
+ * зник до початку - інтервалу немає.
  */
 function emergencySpans(em, trimOnGone) {
   var out = [];
   Object.keys(em).forEach(function (k) {
     var e = em[k];
     var s = emDate_(e.start), en = emDate_(e.end);
-    if (trimOnGone && e.goneAt && e.goneAt < en.getTime()) en = new Date(e.goneAt);
+    if (trimOnGone && e.goneAt) en = new Date(e.goneAt);
     if (en <= s) return;
     out.push({ start: s, end: en, owner: ymd(s), label: e.start.slice(11) + '-' + e.end.slice(11) + ' ' + e.reason });
   });

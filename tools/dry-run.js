@@ -67,7 +67,7 @@ if (state.errors.length) console.log('Помилки:\n  ' + state.errors.join('
 
 const today = api.ymd(new Date());
 const horizon = [today, api.addDays(today, 1)];
-const em = api.cfg('EM_URL') ? api.emergencyEvents(api.emergencySpans(state.em || {}, String(api.cfg('EM_TRIM_ON_GONE')) === 'true'), 15) : [];
+const em = api.cfg('EM_URL') ? api.emergencyEvents(state.em || {}, 15, 12) : [];
 const gpv = api.desiredEvents(state.schedules, [api.addDays(today, -1)].concat(horizon), 15).filter((e) => horizon.includes(e.owner));
 const hm = (d) => api.ymd(d).slice(5) + ' ' + d.toTimeString().slice(0, 5);
 const show = (title, list, suffix) => {

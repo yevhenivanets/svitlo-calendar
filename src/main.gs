@@ -280,7 +280,9 @@ function ingestEmergency_(state) {
   var recs = parseEmergency(resp.getContentText());
   if (!recs) return fail('на сторінці немає таблиці (Cloudflare або змінилась верстка)');
   delete state.emErr;
-  var mine = recs.filter(function (r) { return matchEmergency(r, cfg('EM_CITY'), cfg('EM_STREET'), cfg('EM_HOUSE')); });
+  var onlyStreet = String(cfg('EM_ONLY_STREET')).toLowerCase() === 'true';
+  if (onlyStreet) Object.keys(state.em).forEach(function (k) { if (/ буд\.\)$/.test(state.em[k].place)) delete state.em[k]; });
+  var mine = recs.filter(function (r) { return matchEmergency(r, cfg('EM_CITY'), cfg('EM_STREET'), cfg('EM_HOUSE'), onlyStreet); });
   var trim = String(cfg('EM_TRIM_ON_GONE')).toLowerCase() === 'true';
   var label = function () {
     return emergencySpans(state.em, trim).map(function (s) {
@@ -330,7 +332,10 @@ function sync_(state) {
   var gpvDays = horizon.filter(function (d) { return state.schedules[d]; });
 
   var emOn = !!cfg('EM_URL');
-  var em = emOn ? emergencyEvents(emergencySpans(state.em || {}, String(cfg('EM_TRIM_ON_GONE')).toLowerCase() === 'true'), onMin).filter(keep) : [];
+  // аварійні - факт: виправляємо і вже минулі події за вчора й сьогодні ("Світло повертається" - коли запис зник з сайту)
+  var emFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  var em = emOn ? emergencyEvents(state.em || {}, onMin, Number(cfg('REMIND_MIN')) + 2)
+    .filter(function (e) { return e.end > emFrom; }) : [];
   var emSeen = {};
   Object.keys(state.em || {}).forEach(function (k) { emSeen[state.em[k].start.slice(0, 10)] = true; }); // і ті, що зникли до початку
   var emDays = emOn ? [addDays(today, -1)].concat(horizon).filter(function (d) { return emSeen[d]; }) : [];
@@ -344,7 +349,7 @@ function sync_(state) {
   var isEm = function (e) { return isEmergencyKey(e.key); };
   var notEm = function (e) { return !isEmergencyKey(e.key); };
   var p1 = planSync(gpv, existing.filter(notEm), gpvDays, now);
-  var p2 = planSync(em, existing.filter(isEm), emDays, now);
+  var p2 = planSync(em, existing.filter(isEm), emDays, emFrom);
   var del = p1.del.concat(p2.del);
   var create = p1.create.concat(p2.create);
   del.forEach(function (e) { e.ref.deleteEvent(); });
@@ -357,7 +362,9 @@ function sync_(state) {
     var emEv = isEmergencyKey(e.key);
     var title = (e.kind === 'off' ? cfg('TITLE_OFF') : cfg('TITLE_ON')) + ' (' + (emEv ? cfg('TITLE_EM') : queue) + ')';
     var description = emEv
-      ? 'Аварійні відключення для ' + cfg('EM_STREET') + (cfg('EM_HOUSE') ? ', ' + cfg('EM_HOUSE') : '') + ' (' + cfg('EM_URL') + '):\n' + e.em.join('\n')
+      ? (e.goneAt ? 'Запис аварійного відключення зник з сайту о ' + Utilities.formatDate(e.goneAt, 'Europe/Kiev', 'HH:mm') +
+          ' - світло, найімовірніше, вже є.\n' : '') +
+        'Аварійні відключення для ' + cfg('EM_STREET') + (cfg('EM_HOUSE') ? ', ' + cfg('EM_HOUSE') : '') + ' (' + cfg('EM_URL') + '):\n' + e.em.join('\n')
       : 'Черга ' + queue + ', графік з поста https://t.me/' + channel + '/' + e.post;
     var ev = cal.createEvent(title, e.start, e.end, { description: description + '\nСтворено: ' + stamp });
     ev.removeAllReminders();

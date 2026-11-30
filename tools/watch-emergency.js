@@ -47,7 +47,7 @@ function once() {
     recs = C.parseEmergency(curl([env.EM_URL]));
   } catch (e) { log('ПОМИЛКА завантаження: ' + e.message.split('\n')[0]); return; }
   if (!recs) { log('ПОМИЛКА: на сторінці немає таблиці (challenge або інша верстка)'); return; }
-  const mine = (r) => C.matchEmergency(r, env.EM_CITY, env.EM_STREET, env.EM_HOUSE);
+  const mine = (r) => C.matchEmergency(r, env.EM_CITY, env.EM_STREET, env.EM_HOUSE, env.EM_ONLY_STREET === 'true');
   const key = (r) => r.start + '|' + r.end + '|' + r.reason + '|' + r.place;
   const now = {};
   recs.forEach((r) => { now[key(r)] = r; });
