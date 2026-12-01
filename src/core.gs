@@ -162,8 +162,8 @@ function desiredEvents(schedules, dates, onMinutes) {
 
 /**
  * Аварійні відключення з сайту - окремі події, з ГПВ не змішуються (у календарі видно, як вони перетинаються).
- * "Світла немає (аварійні)" - як на сайті: [початок, плановий кінець], записи між собою склеюються (14:24-19:00 + 18:00-21:00
- * -> 14:24-21:00). "Світло повертається (аварійні)" - лише коли запис зник з сайту (30.11: зник 23:01-23:03, світло 23:04),
+ * "Аварійне відключення" - як на сайті: [початок, плановий кінець], записи між собою склеюються (14:24-19:00 + 18:00-21:00
+ * -> 14:24-21:00). "Кінець аварійного" - лише коли запис зник з сайту (30.11: зник 23:01-23:03, світло 23:04),
  * о goneAt + notifyMin хв, щоб нагадування за REMIND_MIN прийшло одразу (через notifyMin - REMIND_MIN хв після зникнення).
  * Правка запису (той самий адрес зник і в тому ж прогоні з'явився з іншим часом, 30.11 о 19:31) - не зникнення.
  * Запис зник до свого початку (скасували) - не рахується зовсім. Ключі з префіксом 'em', щоб не збігатися з ГПВ.
@@ -182,14 +182,15 @@ function emergencyEvents(em, onMinutes, notifyMin) {
   var ev = [];
   mergeSpans_(list.map(function (e) { var s = emDate_(e.start); return { start: s, end: emDate_(e.end), owner: ymd(s), label: label(e) }; }))
     .forEach(function (m) {
-      ev.push({ key: 'emoff|' + m.start.getTime() + '|' + m.end.getTime(), kind: 'off', em: m.labels, start: m.start, end: m.end, owner: m.owner });
+      // '|t2' - назви "Аварійне відключення" / "Кінець аварійного" (з 01.12): події зі старими назвами перестворюються
+      ev.push({ key: 'emoff|' + m.start.getTime() + '|' + m.end.getTime() + '|t2', kind: 'off', em: m.labels, start: m.start, end: m.end, owner: m.owner });
       var gone = list.filter(function (e) {
         return e.goneAt && !edited(e) && emDate_(e.start) < m.end && emDate_(e.end) > m.start;
       }).map(function (e) { return e.goneAt; });
       if (!gone.length) return;
       var t = Math.min.apply(null, gone);
       var at = new Date(t + notifyMin * 60000);
-      ev.push({ key: 'emon|' + t, kind: 'on', em: m.labels, goneAt: new Date(t), start: at, end: new Date(at.getTime() + onMinutes * 60000), owner: m.owner });
+      ev.push({ key: 'emon|' + t + '|t2', kind: 'on', em: m.labels, goneAt: new Date(t), start: at, end: new Date(at.getTime() + onMinutes * 60000), owner: m.owner });
     });
   return ev;
 }

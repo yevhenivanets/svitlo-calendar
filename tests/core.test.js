@@ -255,7 +255,7 @@ test('planSync аварійних від початку вчора: заплан
   C.updateEmergency(em, [], T('23:05'));
   const d = (s) => at('2026-11-30 ' + s);
   const existing = [
-    { key: 'emoff|' + T('14:24') + '|' + T('21:00'), owner: '2026-11-30', start: d('14:24'), end: d('21:00') },
+    { key: 'emoff|' + T('14:24') + '|' + T('21:00') + '|t2', owner: '2026-11-30', start: d('14:24'), end: d('21:00') },
     { key: 'emon|' + T('21:00'), owner: '2026-11-30', start: d('21:00'), end: d('21:15') }];
   const plan = C.planSync(C.emergencyEvents(em, 15, 12), existing, ['2026-11-30'], at('2026-11-29 00:00'));
   assert.deepStrictEqual(plan.del.map((e) => hm(e.start)), ['21:00']);

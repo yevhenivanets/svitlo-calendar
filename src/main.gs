@@ -360,7 +360,8 @@ function sync_(state) {
   var stamp = Utilities.formatDate(now, 'Europe/Kiev', 'dd.MM HH:mm');
   create.forEach(function (e) {
     var emEv = isEmergencyKey(e.key);
-    var title = (e.kind === 'off' ? cfg('TITLE_OFF') : cfg('TITLE_ON')) + ' (' + (emEv ? cfg('TITLE_EM') : queue) + ')';
+    var title = emEv ? cfg(e.kind === 'off' ? 'TITLE_EM_OFF' : 'TITLE_EM_ON')
+      : (e.kind === 'off' ? cfg('TITLE_OFF') : cfg('TITLE_ON')) + ' (' + queue + ')';
     var description = emEv
       ? (e.goneAt ? 'Запис аварійного відключення зник з сайту о ' + Utilities.formatDate(e.goneAt, 'Europe/Kiev', 'HH:mm') +
           ' - світло, найімовірніше, вже є.\n' : '') +
