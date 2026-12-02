@@ -162,14 +162,16 @@ function desiredEvents(schedules, dates, onMinutes) {
 
 /**
  * Аварійні відключення з сайту - окремі події, з ГПВ не змішуються (у календарі видно, як вони перетинаються).
- * "Аварійне відключення" - як на сайті: [початок, плановий кінець], записи між собою склеюються (14:24-19:00 + 18:00-21:00
- * -> 14:24-21:00). "Кінець аварійного" - лише коли запис зник з сайту (30.11: зник 23:01-23:03, світло 23:04),
- * о goneAt + notifyMin хв, щоб нагадування за REMIND_MIN прийшло одразу (через notifyMin - REMIND_MIN хв після зникнення).
- * Правка запису (той самий адрес зник і в тому ж прогоні з'явився з іншим часом, 30.11 о 19:31) - не зникнення.
+ * - "Аварійне відключення" живе в календарі ЛИШЕ поки запис висить на сайті (!e.goneAt); записи між собою склеюються
+ *   (14:24-19:00 + 18:00-21:00 -> 14:24-21:00). Щойно запис зник з сайту - подія одразу видаляється з календаря.
+ * - "Кінець аварійного" - коротке сповіщення, коли запис зник з сайту (30.11: зник 23:01-23:03, світло 23:04),
+ *   о goneAt + notifyMin хв (нагадування за REMIND_MIN приходить через ~2 хв). Живе лише до свого кінця (end > now),
+ *   після чого теж автоматично видаляється, щоб у календарі не лишалося сміття за минулі години й дні.
+ * Правка запису (та сама адреса зникла і в тому ж прогоні з'явилась з іншим часом, 30.11 о 19:31) - не зникнення.
  * Запис зник до свого початку (скасували) - не рахується зовсім. Ключі з префіксом 'em', щоб не збігатися з ГПВ.
- * em - стан записів (updateEmergency).
  */
-function emergencyEvents(em, onMinutes, notifyMin) {
+function emergencyEvents(em, onMinutes, notifyMin, now) {
+  var nowMs = now ? now.getTime() : 0;
   var list = Object.keys(em).map(function (k) { return em[k]; }).filter(function (e) {
     return !(e.goneAt && e.goneAt <= emDate_(e.start).getTime());
   });
@@ -180,23 +182,46 @@ function emergencyEvents(em, onMinutes, notifyMin) {
   };
   var label = function (e) { return e.start.slice(11) + '-' + e.end.slice(11) + ' ' + e.reason; };
   var ev = [];
-  mergeSpans_(list.map(function (e) { var s = emDate_(e.start); return { start: s, end: emDate_(e.end), owner: ymd(s), label: label(e) }; }))
+  var active = list.filter(function (e) { return !e.goneAt; });
+  mergeSpans_(active.map(function (e) { var s = emDate_(e.start); return { start: s, end: emDate_(e.end), owner: ymd(s), label: label(e) }; }))
     .forEach(function (m) {
-      // '|t2' - назви "Аварійне відключення" / "Кінець аварійного" (з 01.12): події зі старими назвами перестворюються
       ev.push({ key: 'emoff|' + m.start.getTime() + '|' + m.end.getTime() + '|t2', kind: 'off', em: m.labels, start: m.start, end: m.end, owner: m.owner });
+    });
+  var effEnd = function (e) { return e.goneAt ? new Date(e.goneAt) : emDate_(e.end); };
+  mergeSpans_(list.map(function (e) { var s = emDate_(e.start); return { start: s, end: effEnd(e), owner: ymd(s), label: label(e) }; }))
+    .forEach(function (m) {
       var gone = list.filter(function (e) {
-        return e.goneAt && !edited(e) && emDate_(e.start) < m.end && emDate_(e.end) > m.start;
+        return e.goneAt && !edited(e) && emDate_(e.start) < m.end && effEnd(e) > m.start;
       }).map(function (e) { return e.goneAt; });
       if (!gone.length) return;
       var t = Math.min.apply(null, gone);
       var at = new Date(t + notifyMin * 60000);
-      ev.push({ key: 'emon|' + t + '|t2', kind: 'on', em: m.labels, goneAt: new Date(t), start: at, end: new Date(at.getTime() + onMinutes * 60000), owner: m.owner });
+      var end = new Date(at.getTime() + onMinutes * 60000);
+      if (nowMs && end.getTime() <= nowMs) return;
+      ev.push({ key: 'emon|' + t + '|t2', kind: 'on', em: m.labels, goneAt: new Date(t), start: at, end: end, owner: ymd(at) });
     });
   return ev;
 }
 
 function isEmergencyKey(key) {
   return String(key).indexOf('em') === 0;
+}
+
+/**
+ * Звірка аварійних подій: календар точно відображає поточний стан desired.
+ * Усе, чого більше немає на сайті (і "Кінець аварійного", що вже минув), видаляється - у т.ч. за минулі години й вчора.
+ */
+function planEmergencySync(desired, existing) {
+  var want = {};
+  desired.forEach(function (e) { want[e.key] = e; });
+  var have = {};
+  var toDelete = [];
+  existing.forEach(function (e) {
+    if (have[e.key] || !want[e.key]) toDelete.push(e);
+    else have[e.key] = e;
+  });
+  var toCreate = desired.filter(function (e) { return !have[e.key]; });
+  return { create: toCreate, del: toDelete };
 }
 
 /** Порівняння бажаних і наявних подій. existing: [{key, owner, start, end, ref}]. Чіпаємо лише те, що ще не закінчилось. */
@@ -330,5 +355,6 @@ if (typeof module !== 'undefined') {
     postQueue: postQueue, regexHeader: regexHeader, hasBadInterval: hasBadInterval,
     sameIntervals: sameIntervals, desiredEvents: desiredEvents, planSync: planSync, ymd: ymd, addDays: addDays,
     parseEmergency: parseEmergency, parsePlace: parsePlace, matchEmergency: matchEmergency,
-    updateEmergency: updateEmergency, emergencySpans: emergencySpans, emergencyEvents: emergencyEvents, isEmergencyKey: isEmergencyKey };
+    updateEmergency: updateEmergency, emergencySpans: emergencySpans, emergencyEvents: emergencyEvents,
+    planEmergencySync: planEmergencySync, isEmergencyKey: isEmergencyKey };
 }

@@ -224,40 +224,50 @@ test('аварійні - окремі події як на сайті; "Світ
   assert.ok(C.emergencyEvents(em, 15, 12).every((e) => C.isEmergencyKey(e.key)));
 });
 
-test('30.11: правка запису о 19:31 (кінець 19:00 -> 21:00) - не зникнення; зник о 23:03 -> "повертається" о 23:15, вимкнення лишається як на сайті', () => {
+test('30.11: правка запису о 19:31 (19:00 -> 21:00) оновлює "Аварійне відключення"; зникнення о 23:03 одразу прибирає його і ставить коротке "Кінець аварійного", яке теж видаляється після свого кінця', () => {
   const street = { place: 'Тестове, вул. Липова', reason: 'Застосування ГПВ' };
   const em = C.updateEmergency({}, [{ ...street, start: '2026-11-30 14:24', end: '2026-11-30 19:00' }], T('19:08'));
+  assert.deepStrictEqual(fmt(C.emergencyEvents(em, 15, 12, at('2026-11-30 19:10'))), ['off 11-30 14:24-19:00']);
   C.updateEmergency(em, [{ ...street, start: '2026-11-30 14:24', end: '2026-11-30 21:00' }], T('19:31'));
-  assert.deepStrictEqual(fmt(C.emergencyEvents(em, 15, 12)), ['off 11-30 14:24-21:00']);
+  assert.deepStrictEqual(fmt(C.emergencyEvents(em, 15, 12, at('2026-11-30 19:31'))), ['off 11-30 14:24-21:00']);
   C.updateEmergency(em, [], T('23:03'));
-  const ev = C.emergencyEvents(em, 15, 12);
-  assert.deepStrictEqual(fmt(ev), ['off 11-30 14:24-21:00', 'on 11-30 23:15']);
-  assert.strictEqual(hm(ev[1].goneAt), '23:03');
+  const ev = C.emergencyEvents(em, 15, 12, at('2026-11-30 23:05'));
+  assert.deepStrictEqual(fmt(ev), ['on 11-30 23:15']); // "Аварійне відключення" вже прибрано, лишилось лише сповіщення 23:15-23:30
+  assert.strictEqual(hm(ev[0].goneAt), '23:03');
+  assert.deepStrictEqual(C.emergencyEvents(em, 15, 12, at('2026-11-30 23:30')), []); // після 23:30 і воно прибирається
 });
 
-test('кілька записів вулиці: "повертається" - коли зник перший; запис зник до свого початку - не рахується', () => {
+test('кілька записів вулиці: активний лишається, поки на сайті; після зникнення всіх лишається лише коротке сповіщення', () => {
   const em = C.updateEmergency({}, mineOf('26а'), T('19:08')); // 14:24-19:00 (вся вулиця) і 18:00-21:00 (з будинками)
   C.updateEmergency(em, [mineOf('26а')[1]], T('23:03'));
+  assert.deepStrictEqual(fmt(C.emergencyEvents(em, 15, 12, at('2026-11-30 23:05'))), ['off 11-30 18:00-21:00', 'on 11-30 23:15']);
   C.updateEmergency(em, [], T('23:12'));
-  assert.deepStrictEqual(fmt(C.emergencyEvents(em, 15, 12)), ['off 11-30 14:24-21:00', 'on 11-30 23:15']);
+  assert.deepStrictEqual(fmt(C.emergencyEvents(em, 15, 12, at('2026-11-30 23:13'))), ['on 11-30 23:15']);
+  assert.deepStrictEqual(C.emergencyEvents(em, 15, 12, at('2026-11-30 23:31')), []);
   const em2 = C.updateEmergency({}, mineOf('40'), T('19:08'));
   C.updateEmergency(em2, [mineOf('40')[0]], T('22:00')); // 23:00-02:00 скасували о 22:00
-  assert.deepStrictEqual(fmt(C.emergencyEvents(em2, 15, 12)), ['off 11-30 14:24-19:00']);
+  assert.deepStrictEqual(fmt(C.emergencyEvents(em2, 15, 12, at('2026-11-30 22:05'))), ['off 11-30 14:24-19:00']);
 });
 
 test('EM_ONLY_STREET: лише запис на всю вулицю, без переліку будинків', () => {
   assert.deepStrictEqual(emRecs.filter((r) => C.matchEmergency(r, 'Тестове', 'Липова', '', true)).map((r) => r.start.slice(11)), ['14:24']);
 });
 
-test('planSync аварійних від початку вчора: заплановане "повертається" о 21:00 прибирається, фактичне 23:15 з\'являється', () => {
+test('planEmergencySync: зникле з сайту, минуле за вчора і дублікати видаляються з календаря', () => {
   const street = { place: 'Тестове, вул. Липова', reason: 'Застосування ГПВ', start: '2026-11-30 14:24', end: '2026-11-30 21:00' };
   const em = C.updateEmergency({}, [street], T('19:31'));
   C.updateEmergency(em, [], T('23:05'));
   const d = (s) => at('2026-11-30 ' + s);
   const existing = [
     { key: 'emoff|' + T('14:24') + '|' + T('21:00') + '|t2', owner: '2026-11-30', start: d('14:24'), end: d('21:00') },
-    { key: 'emon|' + T('21:00'), owner: '2026-11-30', start: d('21:00'), end: d('21:15') }];
-  const plan = C.planSync(C.emergencyEvents(em, 15, 12), existing, ['2026-11-30'], at('2026-11-29 00:00'));
-  assert.deepStrictEqual(plan.del.map((e) => hm(e.start)), ['21:00']);
-  assert.deepStrictEqual(plan.create.map((e) => e.kind + ' ' + hm(e.start)), ['on 23:17']);
+    { key: 'emoff|' + T('14:24') + '|' + T('21:00') + '|t2', owner: '2026-11-30', start: d('14:24'), end: d('21:00') }];
+  // О 23:06: обидві копії "Аварійного відключення" видаляються, створюється коротке "Кінець аварійного" (23:17-23:32)
+  const p1 = C.planEmergencySync(C.emergencyEvents(em, 15, 12, d('23:06')), existing);
+  assert.strictEqual(p1.del.length, 2);
+  assert.deepStrictEqual(p1.create.map((e) => e.kind + ' ' + hm(e.start)), ['on 23:17']);
+  // Наступного дня (або о 23:35): і "Кінець аварійного" теж видаляється
+  const p2 = C.planEmergencySync(C.emergencyEvents(em, 15, 12, at('2026-12-01 10:00')),
+    [{ key: p1.create[0].key, owner: '2026-11-30', start: p1.create[0].start, end: p1.create[0].end }]);
+  assert.strictEqual(p2.del.length, 1);
+  assert.deepStrictEqual(p2.create, []);
 });

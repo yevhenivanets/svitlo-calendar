@@ -65,9 +65,10 @@ if (api.cfg('EM_URL')) {
 } else console.log('\nАварійні: вимкнено (немає EM_URL у local.env)');
 if (state.errors.length) console.log('Помилки:\n  ' + state.errors.join('\n  '));
 
-const today = api.ymd(new Date());
+const now = new Date();
+const today = api.ymd(now);
 const horizon = [today, api.addDays(today, 1)];
-const em = api.cfg('EM_URL') ? api.emergencyEvents(state.em || {}, 15, 12) : [];
+const em = api.cfg('EM_URL') ? api.emergencyEvents(state.em || {}, 15, 12, now) : [];
 const gpv = api.desiredEvents(state.schedules, [api.addDays(today, -1)].concat(horizon), 15).filter((e) => horizon.includes(e.owner));
 const hm = (d) => api.ymd(d).slice(5) + ' ' + d.toTimeString().slice(0, 5);
 const show = (title, list, suffix) => {
@@ -80,4 +81,4 @@ const show = (title, list, suffix) => {
   }
 };
 show('Події ГПВ на ' + horizon.join(' і ') + ':', gpv, api.cfg('QUEUE'));
-show('Аварійні події (окремо, червоні):', em.filter((e) => e.end > new Date(Date.now() - 86400000)), 'аварійні');
+show('Аварійні події (окремо, червоні):', em, 'аварійні');

@@ -283,17 +283,16 @@ function ingestEmergency_(state) {
   var onlyStreet = String(cfg('EM_ONLY_STREET')).toLowerCase() === 'true';
   if (onlyStreet) Object.keys(state.em).forEach(function (k) { if (/ буд\.\)$/.test(state.em[k].place)) delete state.em[k]; });
   var mine = recs.filter(function (r) { return matchEmergency(r, cfg('EM_CITY'), cfg('EM_STREET'), cfg('EM_HOUSE'), onlyStreet); });
-  var trim = String(cfg('EM_TRIM_ON_GONE')).toLowerCase() === 'true';
-  var label = function () {
-    return emergencySpans(state.em, trim).map(function (s) {
-      return Utilities.formatDate(s.start, 'Europe/Kiev', 'dd.MM HH:mm') + '-' + Utilities.formatDate(s.end, 'Europe/Kiev', 'HH:mm');
-    }).join(', ');
+  var activeLabel = function () {
+    return Object.keys(state.em).filter(function (k) { return !state.em[k].goneAt; }).map(function (k) {
+      return state.em[k].start.slice(5) + '-' + state.em[k].end.slice(11);
+    }).sort().join(', ');
   };
-  var before = label();
+  var before = activeLabel();
   updateEmergency(state.em, mine, Date.now());
   state.emOkAt = Date.now();
   state.emTotal = recs.length;
-  var after = label();
+  var after = activeLabel();
   return after !== before ? 'аварійні: ' + (after || 'немає') : null;
 }
 
@@ -332,16 +331,12 @@ function sync_(state) {
   var gpvDays = horizon.filter(function (d) { return state.schedules[d]; });
 
   var emOn = !!cfg('EM_URL');
-  // аварійні - факт: виправляємо і вже минулі події за вчора й сьогодні ("Світло повертається" - коли запис зник з сайту)
-  var emFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  var em = emOn ? emergencyEvents(state.em || {}, onMin, Number(cfg('REMIND_MIN')) + 2)
-    .filter(function (e) { return e.end > emFrom; }) : [];
-  var emSeen = {};
-  Object.keys(state.em || {}).forEach(function (k) { emSeen[state.em[k].start.slice(0, 10)] = true; }); // і ті, що зникли до початку
-  var emDays = emOn ? [addDays(today, -1)].concat(horizon).filter(function (d) { return emSeen[d]; }) : [];
+  // Аварійні події в календарі відображають лише те, що зараз висить на сайті (+ коротке "Кінець аварійного" до свого кінця).
+  // Усі завершені / зниклі аварійні події прибираються автоматично, включно з минулими днями.
+  var em = emOn ? emergencyEvents(state.em || {}, onMin, Number(cfg('REMIND_MIN')) + 2, now) : [];
 
   var cal = calendar_();
-  var from = new Date(now.getTime() - 86400000);
+  var from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
   var to = new Date(now.getTime() + (days + 1) * 86400000);
   var existing = cal.getEvents(from, to).filter(function (e) { return e.getTag(TAG); }).map(function (e) {
     return { key: e.getTag(TAG), owner: e.getTag('owner'), start: e.getStartTime(), end: e.getEndTime(), ref: e };
@@ -349,10 +344,20 @@ function sync_(state) {
   var isEm = function (e) { return isEmergencyKey(e.key); };
   var notEm = function (e) { return !isEmergencyKey(e.key); };
   var p1 = planSync(gpv, existing.filter(notEm), gpvDays, now);
-  var p2 = planSync(em, existing.filter(isEm), emDays, emFrom);
+  var p2 = planEmergencySync(em, existing.filter(isEm));
   var del = p1.del.concat(p2.del);
   var create = p1.create.concat(p2.create);
-  del.forEach(function (e) { e.ref.deleteEvent(); });
+  var deleted = 0;
+  for (var j = 0; j < del.length; j++) {
+    if (j > 0 && del.length > 10) Utilities.sleep(200);
+    try {
+      del[j].ref.deleteEvent();
+      deleted++;
+    } catch (e) {
+      logError_(state, 'Календар: видалено ' + deleted + '/' + del.length + ', пауза через ліміт (' + String(e.message).slice(0, 100) + ')');
+      break;
+    }
+  }
 
   var remind = Number(cfg('REMIND_MIN'));
   var channel = cfg('CHANNEL');
@@ -374,5 +379,5 @@ function sync_(state) {
     ev.setTag(TAG, e.key);
     ev.setTag('owner', e.owner);
   });
-  return { created: create.length, deleted: del.length };
+  return { created: create.length, deleted: deleted };
 }
