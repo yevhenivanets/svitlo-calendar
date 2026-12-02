@@ -331,9 +331,8 @@ function sync_(state) {
   var gpvDays = horizon.filter(function (d) { return state.schedules[d]; });
 
   var emOn = !!cfg('EM_URL');
-  // Аварійні події в календарі відображають лише те, що зараз висить на сайті (+ коротке "Кінець аварійного" до свого кінця).
-  // Усі завершені / зниклі аварійні події прибираються автоматично, включно з минулими днями.
-  var em = emOn ? emergencyEvents(state.em || {}, onMin, Number(cfg('REMIND_MIN')) + 2, now) : [];
+  // "Аварійне відключення" живе в календарі лише поки запис на сайті; щойно зникає - видаляється, а "Кінець аварійного" лишається.
+  var em = emOn ? emergencyEvents(state.em || {}, onMin, Number(cfg('REMIND_MIN')) + 2) : [];
 
   var cal = calendar_();
   var from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
@@ -344,7 +343,7 @@ function sync_(state) {
   var isEm = function (e) { return isEmergencyKey(e.key); };
   var notEm = function (e) { return !isEmergencyKey(e.key); };
   var p1 = planSync(gpv, existing.filter(notEm), gpvDays, now);
-  var p2 = planEmergencySync(em, existing.filter(isEm));
+  var p2 = planEmergencySync(em, existing.filter(isEm), now);
   var del = p1.del.concat(p2.del);
   var create = p1.create.concat(p2.create);
   var deleted = 0;

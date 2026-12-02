@@ -164,14 +164,12 @@ function desiredEvents(schedules, dates, onMinutes) {
  * Аварійні відключення з сайту - окремі події, з ГПВ не змішуються (у календарі видно, як вони перетинаються).
  * - "Аварійне відключення" живе в календарі ЛИШЕ поки запис висить на сайті (!e.goneAt); записи між собою склеюються
  *   (14:24-19:00 + 18:00-21:00 -> 14:24-21:00). Щойно запис зник з сайту - подія одразу видаляється з календаря.
- * - "Кінець аварійного" - коротке сповіщення, коли запис зник з сайту (30.11: зник 23:01-23:03, світло 23:04),
- *   о goneAt + notifyMin хв (нагадування за REMIND_MIN приходить через ~2 хв). Живе лише до свого кінця (end > now),
- *   після чого теж автоматично видаляється, щоб у календарі не лишалося сміття за минулі години й дні.
+ * - "Кінець аварійного" створюється, коли запис зник з сайту (30.11: зник 23:01-23:03, світло 23:04),
+ *   о goneAt + notifyMin хв (нагадування за REMIND_MIN приходить через ~2 хв), і залишається в календарі в історії.
  * Правка запису (та сама адреса зникла і в тому ж прогоні з'явилась з іншим часом, 30.11 о 19:31) - не зникнення.
  * Запис зник до свого початку (скасували) - не рахується зовсім. Ключі з префіксом 'em', щоб не збігатися з ГПВ.
  */
-function emergencyEvents(em, onMinutes, notifyMin, now) {
-  var nowMs = now ? now.getTime() : 0;
+function emergencyEvents(em, onMinutes, notifyMin) {
   var list = Object.keys(em).map(function (k) { return em[k]; }).filter(function (e) {
     return !(e.goneAt && e.goneAt <= emDate_(e.start).getTime());
   });
@@ -196,9 +194,7 @@ function emergencyEvents(em, onMinutes, notifyMin, now) {
       if (!gone.length) return;
       var t = Math.min.apply(null, gone);
       var at = new Date(t + notifyMin * 60000);
-      var end = new Date(at.getTime() + onMinutes * 60000);
-      if (nowMs && end.getTime() <= nowMs) return;
-      ev.push({ key: 'emon|' + t + '|t2', kind: 'on', em: m.labels, goneAt: new Date(t), start: at, end: end, owner: ymd(at) });
+      ev.push({ key: 'emon|' + t + '|t2', kind: 'on', em: m.labels, goneAt: new Date(t), start: at, end: new Date(at.getTime() + onMinutes * 60000), owner: ymd(at) });
     });
   return ev;
 }
@@ -207,20 +203,29 @@ function isEmergencyKey(key) {
   return String(key).indexOf('em') === 0;
 }
 
+function isEmergencyOffKey_(key) {
+  return String(key).indexOf('emoff|') === 0;
+}
+
 /**
- * Звірка аварійних подій: календар точно відображає поточний стан desired.
- * Усе, чого більше немає на сайті (і "Кінець аварійного", що вже минув), видаляється - у т.ч. за минулі години й вчора.
+ * Звірка аварійних подій:
+ * - "Аварійне відключення" (emoff|) є в календарі лише поки висить на сайті (!want -> видалити, у т.ч. за минулі години й учора).
+ * - "Кінець аварійного" (emon|) створюється лише поки ще не закінчилось (end > now, щоб ніколи не дублювати минулі),
+ *   і після завершення залишається в календарі; дублікати видаляються; якщо ж запис повернувся на сайт до кінця події - прибирається.
  */
-function planEmergencySync(desired, existing) {
+function planEmergencySync(desired, existing, now) {
   var want = {};
   desired.forEach(function (e) { want[e.key] = e; });
   var have = {};
   var toDelete = [];
   existing.forEach(function (e) {
-    if (have[e.key] || !want[e.key]) toDelete.push(e);
+    var stale = isEmergencyOffKey_(e.key) ? !want[e.key] : (!want[e.key] && e.end > now);
+    if (have[e.key] || stale) toDelete.push(e);
     else have[e.key] = e;
   });
-  var toCreate = desired.filter(function (e) { return !have[e.key]; });
+  var toCreate = desired.filter(function (e) {
+    return !have[e.key] && (isEmergencyOffKey_(e.key) || e.end > now);
+  });
   return { create: toCreate, del: toDelete };
 }
 
